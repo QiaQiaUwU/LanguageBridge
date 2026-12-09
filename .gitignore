@@ -41,6 +41,7 @@ public/data/word_explanations/
 .lb-pack-size
 .app-window/
 port.txt
+port-home.txt
 
 # ---- 只给自己看的开发笔记 ----
 # 这几份是过程记录和演示话术：写了大量"这里还没做""那个是死代码"，
