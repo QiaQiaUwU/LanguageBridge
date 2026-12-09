@@ -102,22 +102,29 @@ function looksLikeOnnx(buf) {
   return true
 }
 
+/** 从网上下到的模型交一份给后端存着（resources/models/），以后换端口、换设备都不用再下 */
+function keepOnBackend(url, buf) {
+  if (!/^https?:/i.test(url)) return
+  try { fetch('/api/local-models/put', { method: 'POST', body: buf.slice(0) }).catch(() => {}) } catch (e) { /* 存不上不影响这次对轴 */ }
+}
+
 async function fetchModel(urls) {
   const cache = await caches.open(CACHE_NAME)
   const bad = []
+  const failed = []   // 下不动的源（网络不通 / 404），报错时一起说清楚
   for (const url of urls) {
     try {
       const hit = await cache.match(url)
       if (hit) {
         post('progress', { msg: '读取已下载的模型', ratio: 0.05 })
         const cached = await hit.arrayBuffer()
-        if (looksLikeOnnx(cached)) return cached
+        if (looksLikeOnnx(cached)) { keepOnBackend(url, cached); return cached }
         // 缓存里那份是坏的，清掉重下
         await cache.delete(url)
         bad.push(url)
       }
       const res = await fetch(url)
-      if (!res.ok) continue
+      if (!res.ok) { failed.push(`${url}（HTTP ${res.status}）`); continue }
       const total = Number(res.headers.get('content-length') || 0)
       if (total && res.body) {
         const reader = res.body.getReader()
@@ -135,20 +142,27 @@ async function fetchModel(urls) {
         for (const c of chunks) { buf.set(c, off); off += c.length }
         if (!looksLikeOnnx(buf.buffer)) { bad.push(url); continue }   // 坏文件不进缓存
         await cache.put(url, new Response(buf.slice(0)))
+        keepOnBackend(url, buf.buffer)
         return buf.buffer
       }
       const buf = await res.arrayBuffer()
       if (!looksLikeOnnx(buf)) { bad.push(url); continue }
       await cache.put(url, new Response(buf.slice(0)))
+      keepOnBackend(url, buf)
       return buf
-    } catch {
-      /* 换下一个源 */
+    } catch (e) {
+      failed.push(`${url}（${e && e.message ? e.message : '网络错误'}）`)
     }
   }
   if (bad.length) {
+    /*
+     * 以前只报最后一个坏文件，看上去像是「本地那份坏了」，
+     * 其实真正的问题常常是：本地那份是占位/LFS 指针，而远程源又全都连不上。
+     */
     throw new Error(
-      `模型文件不对（${bad[bad.length - 1]}）：下到的多半是网页或 git-lfs 指针，不是真的 onnx。` +
-      '重新下载一份完整的放到 public/models/，坏的那份已经从缓存里清掉了'
+      `模型文件不对（${bad.join('、')}）：多半是网页或 git-lfs 指针，不是真的 onnx（真模型有几十 MB）。` +
+      (failed.length ? `其余在线源也都没下下来：${failed.length} 个连不上。` : '') +
+      '请下载 model_quantized.onnx（约 95MB）放到 public/models/，坏的那份已经从缓存里清掉了'
     )
   }
   throw new Error('所有模型源都下不动，检查网络或自己放一份到 public/models/')
@@ -276,6 +290,18 @@ function greedyWords(emission) {
   if (cur && start >= 0) words.push({ word: cur, start: start * FRAME_SEC, end: emission.length * FRAME_SEC })
   return words
 }
+
+/*
+ * 没被 try 接住的错误（WASM 回调里抛的、没人等的 Promise）也报回主线程，带上原因。
+ * 不然主线程只收到一个没有说明的 error 事件，界面上就是「Worker 出错」。
+ */
+self.addEventListener('unhandledrejection', ev => {
+  const r = ev.reason
+  post('error', { message: r && r.message ? r.message : String(r) })
+})
+self.addEventListener('error', ev => {
+  if (ev.message) post('error', { message: ev.message })
+})
 
 self.onmessage = async e => {
   const { kind, pcm, modelUrls } = e.data

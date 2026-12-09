@@ -5,7 +5,7 @@
     @click="$emit('select', word)"
   >
     <div class="line-main">
-      <span class="w-text">{{ word.word }}</span>
+      <span v-word-popup="word.word" class="w-text">{{ word.word }}</span>
       <span v-if="word.phonetic" class="w-phonetic">{{ word.phonetic }}</span>
       <button class="icon-btn" title="播放发音" @click.stop="onPlayWord">
         <svg viewBox="0 0 24 24" width="17" height="17"><path fill="currentColor" d="M3 10v4h4l5 5V5L7 10H3zm13.5 2a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z"/></svg>

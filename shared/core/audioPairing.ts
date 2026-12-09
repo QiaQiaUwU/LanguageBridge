@@ -39,10 +39,11 @@ function seqKeysOf(s: string): string[] {
   const base = s.replace(/\.[a-z0-9]{2,4}$/i, '')
   const keys: string[] = []
   // 8-29、9/19 这类成对数字：整体当一个键
-  for (const m of base.matchAll(/(?<![0-9])(\d{1,2})[-\/.](\d{1,2})(?![0-9])/g)) {
+  // 不用 (?<!…) 后行断言：iOS 16.4 以前的 Safari 不认，整个脚本会因语法错误加载失败
+  for (const m of base.matchAll(/(?:^|[^0-9])(\d{1,2})[-\/.](\d{1,2})(?![0-9])/g)) {
     keys.push(`${Number(m[1])}-${Number(m[2])}`)
   }
-  for (const m of base.matchAll(/(?<![0-9])(\d{1,4})(?![0-9])/g)) keys.push(String(Number(m[1])))
+  for (const m of base.matchAll(/(?:^|[^0-9])(\d{1,4})(?![0-9])/g)) keys.push(String(Number(m[1])))
   return [...new Set(keys)]
 }
 

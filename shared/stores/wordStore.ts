@@ -315,7 +315,7 @@ export const useWordStore = defineStore('word', () => {
   async function updateWordFields(wordId: string, patch: Partial<Pick<WordItem,
     'word' | 'phonetic' | 'meanings' | 'common_phrases' | 'morphology' | 'etymology' |
     'memory_tips' | 'synonyms' | 'antonyms' | 'word_family' | 'example_sentences' | 'detailed_explanation' |
-    'userNote'
+    'userNote' | 'notesLog'
   >>) {
     const word = words.value.find(w => w.id === wordId)
     if (!word) return

@@ -1,0 +1,104 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>LanguageBridge 音频搬迁</title>
+<script>
+/*
+ * 把「这个端口」下浏览器里存着的老音频交给后端。
+ *
+ * 老方式关联的音频存在浏览器的 IndexedDB 里，而浏览器按「地址 + 端口」分开存：
+ * 服务换过一次端口，原来存的就都看不见了（文件其实还在，只是在另一个端口名下）。
+ * 主页面在别的端口，读不到这里的库；所以由它把这一页嵌进来，这一页读自己名下的库、
+ * 传给后端（后端是同一个，哪个端口进来都一样），再把结果告诉主页面。
+ *
+ * 约定（postMessage）：
+ *   本页 → 主页面  { lb: 'migrate-ready' }
+ *   主页面 → 本页  { lb: 'migrate-need', ids: [文章 id…] }      只搬这些，免得重复上传
+ *   本页 → 主页面  { lb: 'migrate-result', found: [{ id, url, name }], blocked: [id…] }
+ *                  blocked = 存的只是指向磁盘文件的引用，现在读不到（要授权，或者原文件没了）
+ *   主页面 → 本页  { lb: 'migrate-done', ids: [id…] }           主页面已经记好地址，这边的旧记录可以删
+ */
+(function () {
+  var PREFIX = 'article-audio-'
+  var parentWin = window.parent
+  if (!parentWin || parentWin === window) return
+
+  function openDb() {
+    // 库不存在时 open 会新建一个空壳，所以先确认它在
+    var list = indexedDB.databases ? indexedDB.databases() : Promise.resolve([{ name: 'LanguageBridgeDB' }])
+    return list.then(function (dbs) {
+      if (!dbs.some(function (d) { return d.name === 'LanguageBridgeDB' })) return null
+      return new Promise(function (resolve) {
+        var req = indexedDB.open('LanguageBridgeDB')
+        req.onupgradeneeded = function () { try { req.transaction.abort() } catch (e) {} }
+        req.onsuccess = function () { resolve(req.result) }
+        req.onerror = function () { resolve(null) }
+        req.onblocked = function () { resolve(null) }
+      })
+    })
+  }
+  function getRec(db, key) {
+    return new Promise(function (resolve) {
+      if (!db.objectStoreNames.contains('handles')) return resolve(null)
+      var r = db.transaction('handles').objectStore('handles').get(key)
+      r.onsuccess = function () { resolve(r.result || null) }
+      r.onerror = function () { resolve(null) }
+    })
+  }
+  function delRec(db, key) {
+    return new Promise(function (resolve) {
+      try {
+        var tx = db.transaction('handles', 'readwrite')
+        tx.objectStore('handles').delete(key)
+        tx.oncomplete = tx.onerror = function () { resolve() }
+      } catch (e) { resolve() }
+    })
+  }
+  function fileOf(rec) {
+    var h = rec && rec.handle
+    if (!h) return Promise.resolve(null)
+    if (h.__blob) return Promise.resolve({ blob: h.__blob, name: h.name || 'audio.wav' })
+    // 文件引用：已经授过权、原文件还在才读得到
+    if (!h.queryPermission) return Promise.resolve('blocked')
+    return h.queryPermission({ mode: 'read' }).then(function (p) {
+      if (p !== 'granted') return 'blocked'
+      return h.getFile().then(function (f) { return { blob: f, name: f.name } })
+    }).catch(function () { return 'blocked' })
+  }
+  function upload(file) {
+    var m = /\.([a-z0-9]+)$/i.exec(file.name || '')
+    var ext = (m ? m[1] : 'wav').toLowerCase()
+    return fetch('/api/media/put-audio?ext=' + encodeURIComponent(ext), { method: 'POST', body: file.blob })
+      .then(function (r) { return r.ok ? r.json() : null })
+      .then(function (j) { return j && typeof j.url === 'string' ? j.url : null })
+      .catch(function () { return null })
+  }
+
+  var dbP = openDb()
+  window.addEventListener('message', function (ev) {
+    var d = ev.data
+    if (!d || ev.source !== parentWin) return
+    if (d.lb === 'migrate-need') {
+      dbP.then(function (db) {
+        var found = [], blocked = []
+        if (!db) return parentWin.postMessage({ lb: 'migrate-result', found: found, blocked: blocked }, '*')
+        var chain = Promise.resolve()
+        ;(d.ids || []).forEach(function (id) {
+          chain = chain.then(function () { return getRec(db, PREFIX + id) }).then(fileOf).then(function (f) {
+            if (!f) return
+            if (f === 'blocked') { blocked.push(id); return }
+            return upload(f).then(function (url) { if (url) found.push({ id: id, url: url, name: f.name }) })
+          })
+        })
+        chain.then(function () { parentWin.postMessage({ lb: 'migrate-result', found: found, blocked: blocked }, '*') })
+      })
+    } else if (d.lb === 'migrate-done') {
+      dbP.then(function (db) {
+        if (!db) return
+        var chain = Promise.resolve()
+        ;(d.ids || []).forEach(function (id) { chain = chain.then(function () { return delRec(db, PREFIX + id) }) })
+      })
+    }
+  })
+  parentWin.postMessage({ lb: 'migrate-ready' }, '*')
+})()
+</script>

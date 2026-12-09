@@ -193,9 +193,6 @@ export function createDataStore(rootDir, resourcesDir) {
 
   function writePerFileItem(name, item, idKey = 'id') {
     if (name === 'articles') {
-      // 分组或标题改了的话，旧位置那个文件要删掉，否则会留下一个同 id 的孤儿文件，
-      // 下次读目录时同一篇文章会出现两次
-      removePerFileItem(name, item[idKey])
       const { dir, file } = perFileTarget(name, item, idKey)
       const p = join(dir, file)
       const tmp = `${p}.tmp`
@@ -203,6 +200,11 @@ export function createDataStore(rootDir, resourcesDir) {
       delete toWrite.__groupName   // 这个字段只用来决定落盘位置，不进文件内容
       writeFileSync(tmp, JSON.stringify(toWrite, null, 2), 'utf-8')
       renameSync(tmp, p)
+      /*
+       * 分组或标题改了的话，旧位置那个文件要删掉，否则会留下一个同 id 的孤儿文件，下次读目录时同一篇出现两次。
+       * 2026-12-02：先写新的、再删旧的。原来先删后写，中间进程被杀（关窗口、关机、开机自启失败重来）这一篇就没了。
+       */
+      removePerFileItem(name, item[idKey], p)
 
       // 并排写一份 md。失败不影响主流程——md 只是给人看的副本，
       // 写不出来（比如文件名冲突、磁盘满）不该让文章本身保存失败。
@@ -225,7 +227,61 @@ export function createDataStore(rootDir, resourcesDir) {
 
   /** 按 id 删。articles 的文件名是「标题__id.json」而且分散在各个分组子目录里，
    *  没法直接算出路径，只能扫一遍按后缀匹配。 */
-  function removePerFileItem(name, id) {
+  /*
+   * 回收站（2026-12-02）：删文章不再直接删文件，挪进 resources/.trash/articles/，文件名前加删除时间。
+   * 设置 › 数据管理里能恢复、彻底删；超过 30 天的自动清掉。改名、换分组时删旧位置的文件不走回收站。
+   */
+  const TRASH_DIR = join(RESOURCES_DIR, '.trash', 'articles')
+  const TRASH_DAYS = 30
+  function toTrash(full) {
+    if (!existsSync(TRASH_DIR)) mkdirSync(TRASH_DIR, { recursive: true })
+    const base = full.split(/[\\/]/).pop()
+    renameSync(full, join(TRASH_DIR, `${Date.now()}__${base}`))
+  }
+  function listTrash() {
+    if (!existsSync(TRASH_DIR)) return []
+    const out = []
+    const cutoff = Date.now() - TRASH_DAYS * 86400000
+    for (const f of readdirSync(TRASH_DIR)) {
+      if (!f.endsWith('.json')) continue
+      const full = join(TRASH_DIR, f)
+      const at = Number(f.split('__')[0]) || statSync(full).mtimeMs
+      if (at < cutoff) { try { unlinkSync(full) } catch { /* 下次再清 */ } continue }
+      try {
+        const a = JSON.parse(readFileSync(full, 'utf-8'))
+        out.push({ file: f, deletedAt: at, size: statSync(full).size, article: a })
+      } catch { /* 坏文件跳过 */ }
+    }
+    return out.sort((x, y) => y.deletedAt - x.deletedAt)
+  }
+  function restoreTrash(files, groupNameOf = () => undefined) {
+    const restored = []
+    for (const f of files) {
+      if (/[\\/]|\.\./.test(f)) continue
+      const full = join(TRASH_DIR, f)
+      if (!existsSync(full)) continue
+      try {
+        const a = JSON.parse(readFileSync(full, 'utf-8'))
+        upsert('articles', { ...a, __groupName: groupNameOf(a.groupId) })
+        unlinkSync(full)
+        restored.push(a)
+      } catch { /* 坏文件留在回收站 */ }
+    }
+    return restored
+  }
+  function purgeTrash(files) {
+    let n = 0
+    const all = files === 'all'
+    if (!existsSync(TRASH_DIR)) return 0
+    for (const f of all ? readdirSync(TRASH_DIR) : files) {
+      if (/[\\/]|\.\./.test(f)) continue
+      const full = join(TRASH_DIR, f)
+      if (existsSync(full)) { unlinkSync(full); n++ }
+    }
+    return n
+  }
+
+  function removePerFileItem(name, id, keepPath = '', trash = false) {
     const safe = safeName(id)
     if (name !== 'articles') {
       const p = join(dirPath(name), `${safe}.json`)
@@ -240,9 +296,11 @@ export function createDataStore(rootDir, resourcesDir) {
         const full = join(dir, f.name)
         if (f.isDirectory()) { if (depth < 1) scan(full, depth + 1); continue }
         // json 和它并排的 md 一起删，不然会留下一个没有对应数据的孤儿 md
+        if (keepPath && (full === keepPath || full === keepPath.replace(/\.json$/, '.md'))) continue
         if (f.name === `${safe}.json` || f.name.endsWith(`__${safe}.json`) ||
             f.name === `${safe}.md` || f.name.endsWith(`__${safe}.md`)) {
-          unlinkSync(full)
+          if (trash && f.name.endsWith('.json')) toTrash(full)
+          else unlinkSync(full)
           if (f.name.endsWith('.json')) removed = true
         }
       }
@@ -417,7 +475,7 @@ export function createDataStore(rootDir, resourcesDir) {
   }
 
   function remove(name, id, idKey = 'id') {
-    if (PER_FILE_COLLECTIONS.has(name)) return removePerFileItem(name, id)
+    if (PER_FILE_COLLECTIONS.has(name)) return removePerFileItem(name, id, '', true)
     const list = readCollection(name)
     const idx = list.findIndex(x => x[idKey] === id)
     if (idx < 0) return false
@@ -437,7 +495,7 @@ export function createDataStore(rootDir, resourcesDir) {
     if (!set.size) return 0
     if (PER_FILE_COLLECTIONS.has(name)) {
       let n = 0
-      for (const id of set) if (removePerFileItem(name, id)) n++
+      for (const id of set) if (removePerFileItem(name, id, '', true)) n++
       return n
     }
     const list = readCollection(name)
@@ -486,5 +544,5 @@ export function createDataStore(rootDir, resourcesDir) {
   // 前端第一次请求 /api/articles 读到的已经是拆好的文件。
   for (const name of PER_FILE_COLLECTIONS) migrateToPerFile(name)
 
-  return { readCollection, writeCollection, upsert, upsertMany, remove, removeMany, nextAutoId, migrateToPerFile, flushNow, DATA_DIR, RESOURCES_DIR }
+  return { readCollection, writeCollection, upsert, upsertMany, remove, removeMany, nextAutoId, migrateToPerFile, flushNow, listTrash, restoreTrash, purgeTrash, DATA_DIR, RESOURCES_DIR }
 }

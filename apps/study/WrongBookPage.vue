@@ -45,11 +45,10 @@
     <ul v-else class="rows">
       <li v-for="r in filtered" :key="r.wordId" class="row">
         <label class="pick"><input type="checkbox" :checked="picked.has(r.wordId)" @change="togglePick(r.wordId)" /></label>
-        <span class="w">{{ r.word }}</span>
+        <span v-word-popup="r.word" class="w">{{ r.word }}</span>
         <span v-if="r.lastWrongInput" class="wrong-input" :title="`最近一次打成了「${r.lastWrongInput}」`">
           {{ r.lastWrongInput }}
         </span>
-        <span v-else class="wrong-input none">（未记录输入）</span>
         <span class="zh">{{ meaningOf(r.wordId) }}</span>
         <span class="times" :class="{ hot: r.wrongCount >= 3 }">错 {{ r.wrongCount }} 次</span>
         <span class="date">{{ r.lastWrongDate }}</span>

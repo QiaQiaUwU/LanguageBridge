@@ -7,9 +7,10 @@
     <p v-if="sentenceIdx >= 0" class="sentence-tip">
       跟打例句 {{ sentenceIdx + 1 }} / {{ sentences.length }}
     </p>
-    <div class="word-line" :class="{ 'is-wrong': !!wrong, 'is-sentence': sentenceIdx >= 0, 'all-right': isRight }" :style="{ fontSize: (sentenceIdx >= 0 ? Math.round(settings.fontSize.wordForeign * 0.55) : settings.fontSize.wordForeign) + 'px' }">
+    <div class="word-line" :class="{ 'is-wrong': !!wrong || hintPulse, 'is-sentence': sentenceIdx >= 0, 'all-right': isRight }" @mouseenter="onWordHover" @mouseleave="hideWord" :style="{ fontSize: (sentenceIdx >= 0 ? Math.round(settings.fontSize.wordForeign * 0.55) : settings.fontSize.wordForeign) + 'px' }">
       <template v-for="(seg, i) in letterRuns" :key="i">
-        <span v-if="seg.type === 'complete'">{{ seg.val }}</span>
+        <!-- 打完：整个词变绿，等回车（TypeWord.vue 打完也是整词 .input 绿色） -->
+        <span v-if="seg.type === 'complete'" class="input-right">{{ seg.val }}</span>
         <span v-else-if="seg.type === 'right'" class="input-right">{{ seg.val }}</span>
         <span v-else-if="seg.type === 'wrong'" class="input-wrong">{{ seg.val }}</span>
         <span v-else class="word-end" :class="{ hide: !revealRest }">{{ revealRest ? seg.val : '_'.repeat(seg.val.length) }}</span>
@@ -53,7 +54,7 @@
     </div>
 
     <div v-if="noteEditing" class="note-box">
-      <textarea v-model="noteDraft" class="nb-input" rows="3" placeholder="给这个词记点什么"></textarea>
+      <textarea v-model="noteDraft" class="nb-input" rows="3" placeholder="笔记"></textarea>
       <div class="nb-acts">
         <button v-if="word.userNote" class="nb-btn" @click="deleteNote">删除</button>
         <button class="nb-btn" @click="cancelNote">取消</button>
@@ -62,14 +63,11 @@
     </div>
     <p v-else-if="word.userNote" class="note-view">{{ word.userNote }}</p>
 
-    <WordLookupPopover />
-
     <div class="meaning" :style="{ fontSize: settings.fontSize.wordTranslate + 'px', opacity: showMeaning ? 1 : 0 }">
       <div v-for="(g, i) in posGroups" :key="i" class="pos-row">
         <span class="pos">{{ g.pos }}</span>
         <span class="pos-text">{{ g.text }}</span>
       </div>
-      <div v-if="!posGroups.length" class="pos-row"><span class="pos-text">（暂无释义）</span></div>
     </div>
 
     <div v-if="choiceOn" class="choice-grid">
@@ -87,19 +85,22 @@
       <button class="idt-btn mastered" @click="onIdentify('mastered')">已掌握 <kbd>3</kbd></button>
     </div>
 
-    <div v-if="type !== 'identify' && revealRest" class="detail-block">
+    <div v-if="showDetail" class="detail-block">
       <template v-if="sentencePairs.length">
         <div class="line-white"></div>
-        <div v-for="(se, i) in sentencePairs" :key="i" class="sentence">
+        <div v-for="(se, i) in sentencePairs" :key="i" class="sentence" :class="{ reading: readingIdx === i }">
           <div class="s-en">
             <!-- 照 TypeWord.vue 的 ClickableEnglishText：例句里的词能点开查释义，
                  目标词本身高亮。整句朗读挪到右边那个小喇叭上 ——
                  原来是点句子任意位置朗读，接了查词就冲突了。 -->
+            <!-- 单词还遮着的时候（拼写、默写），例句里的目标词也模糊掉，鼠标停上去才看得见 -->
             <span
               v-for="(tk, ti) in sentenceTokens[i] || []"
               :key="ti"
-              :class="tk.cls"
-              @click="tk.isWord && lookup(tk.text, $event)"
+              :class="[tk.cls, tk.hit && !revealRest ? 'shadow' : '']"
+              @mouseenter="tk.isWord && hoverLookup(tk, $event)"
+              @mouseleave="cancelHoverLookup"
+              @click.stop="tk.isWord && lookupTok(tk, $event)"
             >{{ tk.text }}</span>
             <button class="s-speak" title="朗读这句" @click.stop="speakSentence(i)">
               <svg viewBox="0 0 24 24" width="14" height="14"><path fill="currentColor" d="M3 10v4h4l5 5V5L7 10H3zm13.5 2a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4z"/></svg>
@@ -119,8 +120,10 @@
                 <span
                   v-for="(tk, ti) in phraseTokens[i] || []"
                   :key="ti"
-                  :class="tk.cls"
-                  @click="tk.isWord && lookup(tk.text, $event)"
+                  :class="[tk.cls, tk.hit && !revealRest ? 'shadow' : '']"
+                  @mouseenter="tk.isWord && hoverLookup(tk, $event)"
+                  @mouseleave="cancelHoverLookup"
+                  @click.stop="tk.isWord && lookupTok(tk, $event)"
                 >{{ tk.text }}</span>
               </span>
               <!-- 短语原来连发音都没有，上游是每条后面挂一个小喇叭 -->
@@ -138,7 +141,14 @@
         <div class="blk">
           <div class="label">近义词</div>
           <div class="blk-body syno-body">
-            <span v-for="(sy, i) in synonymList" :key="i" class="syno" :title="sy.difference || ''">{{ sy.word }}</span>
+            <span
+              v-for="(sy, i) in synonymList"
+              :key="i"
+              class="syno"
+              :title="sy.difference || ''"
+              @mouseenter="hoverLookup({ text: sy.word, isWord: true, hit: false, cls: '' }, $event)"
+              @mouseleave="cancelHoverLookup"
+            >{{ sy.word }}</span>
           </div>
         </div>
       </template>
@@ -188,7 +198,6 @@ import { typeStep, clearAfterWrong } from '@/shared/core/typeStep'
 import { setKeySound, playKeySound } from '@/shared/core/keySound'
 import { useWordStore } from '@/shared/stores/wordStore'
 import { isMastered, removeMastered } from '@/shared/core/masteredWords'
-import WordLookupPopover from '@/apps/word-core/components/WordLookupPopover.vue'
 import { openWordLookup, splitEnglishText } from '@/shared/core/wordLookup'
 
 const props = defineProps<{
@@ -199,6 +208,8 @@ const props = defineProps<{
   pool?: WordItem[]
   showTranslate?: boolean
   hideWord?: boolean
+  /** 上面盖着设置弹窗、课文这类东西时不接键盘：不然在弹窗里按 Esc 会跳过单词、打字会打进卡片 */
+  inactive?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -265,14 +276,13 @@ async function deleteNote() {
  * 手感上就是按键音和反应都慢半拍。
  * 换成 computed，只有词本身变了才重算。
  */
-interface Tok { text: string; isWord: boolean; cls: string }
+interface Tok { text: string; isWord: boolean; cls: string; hit: boolean }
 
 function toTokens(text: string): Tok[] {
-  return splitEnglishText(text || '').map(t => ({
-    text: t.text,
-    isWord: t.isWord,
-    cls: t.isWord ? (isTargetToken(t.text) ? 'tk hit' : 'tk') : ''
-  }))
+  return splitEnglishText(text || '').map(t => {
+    const hit = t.isWord && isTargetToken(t.text)
+    return { text: t.text, isWord: t.isWord, hit, cls: t.isWord ? (hit ? 'tk hit' : 'tk') : '' }
+  })
 }
 
 
@@ -288,8 +298,7 @@ function isTargetToken(tk: string): boolean {
   return false
 }
 
-function lookup(raw: string, e: MouseEvent) {
-  const el = e.target as HTMLElement
+function lookup(raw: string, el: HTMLElement) {
   openWordLookup(raw, el, async candidates => {
     for (const c of candidates) {
       const hit = wordStore.words.find(w => w.word.toLowerCase() === c.toLowerCase())
@@ -297,6 +306,28 @@ function lookup(raw: string, e: MouseEvent) {
     }
     return null
   })
+}
+
+/**
+ * 鼠标停在例句 / 短语 / 近义词的词上，延迟一下弹出释义（跟阅读助手一样 350ms，划过去不闪）。
+ * 原来只有点击，而且点击那一下会冒泡到 document，查词弹窗的「点外面就关」当场把它关掉 ——
+ * 看着就是怎么点都没反应。现在悬停弹出、点击也加了 .stop。
+ * 拼写时被模糊掉的目标词不弹：弹出来就是答案。
+ */
+let hoverTimer: ReturnType<typeof setTimeout> | null = null
+function hoverLookup(tk: Tok, e: MouseEvent) {
+  cancelHoverLookup()
+  if (tk.hit && !revealRest.value) return
+  const el = e.target as HTMLElement
+  hoverTimer = setTimeout(() => { hoverTimer = null; lookup(tk.text, el) }, 350)
+}
+function cancelHoverLookup() {
+  if (hoverTimer) { clearTimeout(hoverTimer); hoverTimer = null }
+}
+function lookupTok(tk: Tok, e: MouseEvent) {
+  cancelHoverLookup()
+  if (tk.hit && !revealRest.value) return
+  lookup(tk.text, e.target as HTMLElement)
 }
 
 function speakPhrase(text: string) {
@@ -328,6 +359,10 @@ function cancelWrongClear() {
   clearTimer = null
 }
 let wordCompletedAt = 0    // 打完的时刻，用来做空格冷却
+/** 打完了、停在原地等回车 / 空格（autoNextWord 关闭时） */
+const awaitNext = ref(false)
+const hintPulse = ref(false)
+let hintTimer: ReturnType<typeof setTimeout> | null = null
 let repeatDone = 0         // 这个词在本次已经打对几遍（repeatCount 用）
 
 /** 只要英文的那一份，句子跟打模式要用 */
@@ -514,18 +549,67 @@ const revealRest = computed(() => {
   return revealed.value
 })
 
+/**
+ * 例句区什么时候露出来。照 TypeWords 的 .other 区块：
+ * 听写、默写、自测在揭晓之前整块藏着（不然例句直接把答案摆出来），
+ * 跟写、拼写一直显示 —— 拼写时例句里的目标词另外模糊掉。
+ * 原来是「单词露出来才显示」，拼写阶段整块例句都看不到。
+ */
+const showDetail = computed(() => {
+  if (props.type === 'identify') return revealed.value
+  if (props.type === 'listen' || props.type === 'dictation') return revealed.value || peeking.value
+  return true
+})
+
+/**
+ * 读例句。
+ * 原来直接 new SpeechSynthesisUtterance —— 跟单词发音、自动播第一句走的不是一套，
+ * 发音人设置不生效，在桌面版里有时干脆没声音。统一走 audio.ts 的 playSentence。
+ */
+/** 正在读的那一句（高亮），跟 TypeWords 的 highlightedSentenceIndex 一样 */
+const readingIdx = ref(-1)
+/** 这个词的第一句例句已经自动读过了：打完停住时就不再重复读 */
+let firstSentencePlayed = false
+
 function speakSentence(index: number) {
   const text = sentences.value[index]
   if (!text) return
-  try {
-    const u = new SpeechSynthesisUtterance(text)
-    u.lang = 'en-US'
-    u.rate = settings.sentenceSoundSpeed
-    u.volume = Math.max(0, Math.min(1, settings.sentenceSoundVolume / 100))
-    speechSynthesis.cancel()
-    speechSynthesis.speak(u)
-  } catch {
+  readingIdx.value = index
+  const wordAt = props.word.id
+  playSentence(text, settings.sentenceSoundSpeed, vol(settings.sentenceSoundVolume))
+    .catch(() => {})
+    .finally(() => { if (props.word.id === wordAt && readingIdx.value === index) readingIdx.value = -1 })
+}
+
+/** 打完一个词：自动跳，或者停住等回车（停住时读第一句例句） */
+function onTyped() {
+  if (settings.autoNextWord) { finish(true); return }
+  awaitNext.value = true
+  if (settings.readSentenceAfterTyped !== false && !firstSentencePlayed && sentenceIdx.value < 0 && sentences.value.length &&
+      props.type !== 'listen') {
+    // 等单词发音读完再读例句，两个声音别叠在一起
+    setTimeout(() => { if (awaitNext.value) speakSentence(0) }, 450)
   }
+}
+
+function goNext() {
+  // 刚打完最后一个字母时手快连按了空格，不算
+  const cool = settings.spaceCooldownTime ?? 300
+  if (wordCompletedAt && Date.now() - wordCompletedAt < cool) return
+  awaitNext.value = false
+  finish(false)
+}
+
+function nudgeHint() {
+  hintPulse.value = true
+  if (hintTimer) clearTimeout(hintTimer)
+  hintTimer = setTimeout(() => { hintPulse.value = false }, 600)
+}
+
+/** 鼠标停在单词上就显示（TypeWords 的 @mouseenter="showWord"）；跟写本来就看得见，不用管 */
+function onWordHover() {
+  if (revealRest.value) return
+  showWord()
 }
 
 function isSubmitKey(e: KeyboardEvent): boolean {
@@ -605,20 +689,32 @@ function reset() {
   waitClear = false
   wordCompletedAt = 0
   repeatDone = 0
+  awaitNext.value = false
+  readingIdx.value = -1
+  firstSentencePlayed = false
+  cancelHoverLookup()
   sentenceIdx.value = -1
   noteEditing.value = false
   noteDraft.value = ''
   collectOpen.value = false
   masteredTick.value++
+  /**
+   * 到一个新词：读单词，读完接着读第一句例句（TypeWords 的 autoPlayFirstSentence：单词发音的 onEnd 里接例句）。
+   * 例句看不见的时候不读（听写、默写、自测还没揭晓），不然等于把答案念出来；
+   * 读完之前已经切到下一个词了也不读。
+   */
+  const wordAt = props.word.id
+  const chainSentence = () => {
+    if (!settings.autoPlayFirstSentence || props.word.id !== wordAt || !showDetail.value || !sentences.value.length) return
+    firstSentencePlayed = true
+    speakSentence(0)
+  }
   if (settings.wordSound && props.type !== 'dictation') {
     playWord(props.word.word, settings.soundType || 'us', settings.wordSoundSpeed)
-      .then(() => {
-        if (!settings.autoPlayFirstSentence) return
-        if (props.type === 'dictation' || props.type === 'listen') return
-        const first = sentences.value[0]
-        if (first) playSentence(first, settings.sentenceSoundSpeed, vol(settings.sentenceSoundVolume))
-      })
+      .then(chainSentence)
       .catch(() => { /* 发音失败不影响练习 */ })
+  } else if (props.type !== 'dictation') {
+    setTimeout(chainSentence, 200)
   }
 }
 
@@ -685,6 +781,10 @@ function onKeyup() {
 }
 
 function onKeydown(e: KeyboardEvent) {
+  if (props.inactive) return
+  // 光标在别的输入框里（查词弹窗、笔记以外的地方）也不抢键盘
+  const tgt = e.target as HTMLElement | null
+  if (tgt && !noteEditing.value && (tgt.tagName === 'INPUT' || tgt.tagName === 'TEXTAREA' || tgt.tagName === 'SELECT' || tgt.isContentEditable)) return
   // 正在写笔记就把键盘让给输入框，别把笔记内容打进单词里
   if (noteEditing.value) {
     const t = e.target as HTMLElement | null
@@ -781,6 +881,13 @@ function onKeydown(e: KeyboardEvent) {
     return
   }
 
+  if (awaitNext.value) {
+    if (e.key === 'Enter' || e.code === 'Space') { e.preventDefault(); goNext(); return }
+    if (e.key === 'Backspace') { e.preventDefault(); awaitNext.value = false; del(); return }
+    if (e.key.length === 1) { e.preventDefault(); nudgeHint() }
+    return
+  }
+
   if (e.key === 'Backspace') {
     e.preventDefault()
     del()
@@ -807,7 +914,8 @@ function onKeydown(e: KeyboardEvent) {
       if (isRight.value) {
         playCorrect()
         wordCompletedAt = Date.now()
-        finish(settings.autoNextWord)
+        // 原来是 finish(settings.autoNextWord)：关掉自动跳时 finish(false) 反而立刻走了，答案一眼都看不到
+        onTyped()
       } else {
         playError()
         emit('wrong')
@@ -861,7 +969,7 @@ function onKeydown(e: KeyboardEvent) {
     wordCompletedAt = Date.now()
     playCorrect()
     revealed.value = true
-    finish(true)
+    onTyped()
   }
 
 }
@@ -919,6 +1027,7 @@ onUnmounted(() => {
   window.removeEventListener('keyup', onKeyup)
   clearJumpTimer()
   cancelWrongClear()
+  if (hintTimer) clearTimeout(hintTimer)
 })
 </script>
 
@@ -962,8 +1071,8 @@ onUnmounted(() => {
   word-break: break-all;
   max-width: 90vw;
 }
-.input-right { color: rgb(22, 163, 74); }
-.input-wrong { color: rgba(255, 0, 0, 0.6); }
+.input-right { color: var(--c-success); }
+.input-wrong { color: var(--c-danger); }
 .word-end { color: var(--c-text-2); }
 .word-end.hide { letter-spacing: 0.14em; opacity: 0.45; }
 .word-line.is-wrong { animation: shake 0.16s ease 2; }
@@ -1071,6 +1180,12 @@ onUnmounted(() => {
 }
 .nb-btn.primary { background: var(--c-text); color: var(--c-text-on-accent); }
 /* 例句/短语里的可点词 */
+/* 遮住的目标词：模糊，鼠标停上去就清楚（TypeWords 的 word-shadow） */
+.tk.shadow { filter: blur(6px); transition: filter var(--dur-fast); }
+.tk.shadow:hover { filter: none; }
+.sentence { border-radius: var(--radius-md); transition: background var(--dur-base); }
+.sentence.reading { background: var(--c-surface-2); }
+.syno { cursor: help; }
 .tk { cursor: pointer; border-radius: 3px; }
 .tk:hover { background: var(--c-surface-2); }
 .tk.hit {

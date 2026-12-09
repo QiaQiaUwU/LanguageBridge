@@ -33,8 +33,6 @@
     <div v-if="hoverText" class="cluster-tip" :class="{ 'below-crumb': drillLevel > 0 }">{{ hoverText }}</div>
     <div v-if="lastDiag.incoming > 0 && lastDiag.drawn !== lastDiag.incoming" class="graph-diag">
       关系 {{ lastDiag.incoming }} 条 → 筛减后 {{ lastDiag.afterThin }} 条 → 交给引擎 {{ lastDiag.drawn }} 条
-      <span v-if="lastDiag.backedOff">（按当前连线密度会筛成 0 条，已退回显示全部）</span>
-      <span v-if="lastDiag.cleaned">（引擎拒绝过一次，清洗后重试）</span>
       <span v-if="lastDiag.bad.length" class="diag-bad">｜对不上的：{{ lastDiag.bad[0] }}</span>
     </div>
   </div>

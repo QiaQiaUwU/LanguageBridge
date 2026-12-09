@@ -7,7 +7,7 @@
       </div>
 
       <div v-if="phase === 'setup'" class="study-setup">
-        <p class="setup-label">选择要学习的范围（第几句到第几句）</p>
+        <p class="setup-label">范围</p>
         <div class="range-row">
           <span>第</span>
           <input type="number" v-model.number="rangeStart" :min="1" :max="sentences.length" />
@@ -16,7 +16,7 @@
           <span>句</span>
           <button class="ghost-btn small" @click="rangeStart = 1; rangeEnd = sentences.length">全文</button>
         </div>
-        <p class="range-hint">已选 {{ selectedCount }} 句{{ selectedCount > 60 ? '（范围较大，AI 处理可能要久一点）' : '' }}</p>
+        <p class="range-hint">已选 {{ selectedCount }} 句</p>
 
         <div class="setup-actions">
           <button class="study-act" :disabled="running || !aiReady" @click="run('points')">梳理知识点</button>

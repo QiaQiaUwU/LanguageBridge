@@ -7,10 +7,14 @@ import { requestPersistentStorage } from '@/shared/core/storagePersistence'
 import 'remixicon/fonts/remixicon.css'
 import './styles/tokens.css'
 import './styles/ui.css'
+import './styles/mobile.css'
 import { installUi } from './components/ui'
+import { installWheelContain } from '@/shared/core/wheelContain'
 
 // 写 localStorage 失败（隐私模式、配额满）不再把流程打断
 installStorageGuards()
+// 滚轮只滚鼠标所在的面板（带 data-own-scroll 的），不再串到整页
+installWheelContain()
 
 const app = createApp(App)
 
@@ -151,7 +155,8 @@ router.onError((err, to) => {
   showFatal('页面加载失败', err)
 })
 
-if ('serviceWorker' in navigator) {
+// Service Worker 只在安全上下文（https / localhost）里可用；手机走局域网 http 时直接跳过
+if ('serviceWorker' in navigator && window.isSecureContext) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('/sw.js').catch(() => {
     })
@@ -161,3 +166,19 @@ if ('serviceWorker' in navigator) {
 requestPersistentStorage()
 
 app.mount('#app')
+// 启动守卫（index.html 里的 #lb-boot）完成使命，撤掉
+;(window as any).__lbMounted = true
+document.getElementById('lb-boot')?.remove()
+
+/**
+ * 页面开着的时候服务重启、前端重新构建过：页面手里的分包文件名是旧的，
+ * 用到那个功能时才去取，取不到，报 Failed to fetch dynamically imported module。
+ * 这时刷新一下拿到新的入口就好了；10 秒内只刷一次，免得真缺文件时来回刷。
+ */
+window.addEventListener('vite:preloadError', e => {
+  const last = Number(sessionStorage.getItem('lb-preload-reload') || 0)
+  if (Date.now() - last < 10_000) return
+  sessionStorage.setItem('lb-preload-reload', String(Date.now()))
+  e.preventDefault()
+  location.reload()
+})

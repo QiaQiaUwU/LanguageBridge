@@ -1,9 +1,13 @@
 <template>
-  <div v-if="agentPanelOpen" class="agent-panel" :class="{ wide: viewMode === 'settings' }" :style="panelStyle">
+  <div v-if="agentPanelOpen" class="agent-panel" data-own-scroll :class="{ wide: viewMode === 'settings' }" :style="panelStyle">
     <div class="panel-header" @pointerdown="onDragStart">
       <span class="status-dot" :class="{ on: aiReady }"></span>
       <span class="panel-title">AI 助手</span>
       <div class="header-actions">
+        <!-- 新对话：清空这一段对话重新开始（打卡页最下面的「清空对话记录」是同一个） -->
+        <button class="header-btn" title="新对话" @click.stop="newChat">
+          <svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M5.76 19.24 3 21V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v7h-2V5H5v11.13L5.06 16H13v2H6.46l-.7 1.24zM18 14h2v3h3v2h-3v3h-2v-3h-3v-2h3v-3z"/></svg>
+        </button>
         <button class="header-btn" :class="{ active: viewMode === 'checkin' }" title="学习打卡" @click.stop="toggleView('checkin')">
           <svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M7 2v2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2V2h-2v2H9V2H7zM5 9h14v11H5V9z"/></svg>
         </button>
@@ -47,7 +51,7 @@
         <p v-if="!todos.length" class="empty-hint small">暂无</p>
         <div class="add-row">
           <input v-model="newTodoText" placeholder="待办" @keyup.enter="doAddTodo" />
-          <input v-model="newTodoDue" type="date" class="todo-due-input" title="截止日期（可选）" />
+          <input v-model="newTodoDue" type="date" class="todo-due-input" title="截止日期" />
           <button class="ghost-btn small" :disabled="!newTodoText.trim()" @click="doAddTodo">+</button>
         </div>
       </div>
@@ -105,7 +109,7 @@
       <pre v-if="probeOut" class="s-hint" style="white-space: pre-wrap">{{ probeOut }}</pre>
 
       <!-- 长任务单独一个模型槽：中转站按上下文窗口预扣费时，主模型不用动 -->
-      <label class="s-label">长任务专用模型（可留空）</label>
+      <label class="s-label">长任务模型</label>
       <input
         v-model="aiSettings.heavyModel"
         class="s-input"
@@ -150,6 +154,10 @@
         <button class="chip" @click="prefill(`给《${currentArticleTitle}》里划线的词补释义`)">补这篇的词</button>
         <button class="chip" @click="prefill(`把《${currentArticleTitle}》第 1 句在「」这里拆成两句`)">拆句</button>
         <button class="chip" @click="prefill(`把《${currentArticleTitle}》第 1 句起的 2 句合成一句`)">合并句</button>
+        <button class="chip" @click="prefill(`把下面的听力原文写进《${currentArticleTitle}》：\n`)">补原文</button>
+        <button class="chip" @click="prefill(`把下面的题目写进《${currentArticleTitle}》：\n`)">补题目</button>
+        <button class="chip" @click="prefill(`这是《${currentArticleTitle}》的答案和解析：\n`)">补答案</button>
+        <button class="chip" @click="prefill(`给《${currentArticleTitle}》加一篇范文：\n`)">加范文</button>
         <button class="chip" @click="prefill('新建一个词表，叫：')">新建词表</button>
         <button class="chip" @click="prefill('把这些词加到词表「」里：')">加词进词表</button>
         <button class="chip" @click="prefill('把词表「」改名为：')">词表改名</button>
@@ -175,13 +183,16 @@
           <AgentWidget v-for="(w, k) in (m.widgets || [])" :key="k" :spec="w" />
 
           <!-- 待确认的操作。模型说要做，得用户点头才真的动数据 -->
-          <div v-if="m.pendingAction" class="act-bar">
+          <!-- awaitPlan：这是计划里第一个改数据的步骤，同意的是整个计划，后面的步骤会接着自动做 -->
+          <!-- 一条回答可以有好几个操作：已经做完的结果在上，还要确认的（比如一次删几篇）在下，点一次「执行」全部做 -->
+          <p v-if="m.actionResult" class="act-done">{{ m.actionResult }}</p>
+          <div v-if="m.pendingAction" class="act-bar" :class="{ plan: m.awaitPlan }">
             <span class="act-text">{{ m.actionText }}</span>
             <button class="dark-btn small" @click="doAction(i)">执行</button>
-            <button class="ghost-btn small" @click="agentChat.rejectAction(i)">不用</button>
+            <button class="ghost-btn small" @click="agentChat.rejectAction(i)">取消</button>
           </div>
-          <p v-else-if="m.actionResult" class="act-done">{{ m.actionResult }}</p>
-          <span v-if="m.role === 'assistant'" class="save-vocab-link" @click="saveToVocab(i)">存为词库讲解</span>
+          <!-- 只有问的是某个词（「xxx 什么意思」「单词：xxx」「xxx 和 yyy 的区别」）时才给存；整理文章、合并试题这类回答跟单词无关 -->
+          <span v-if="m.role === 'assistant' && m.content && !m.pendingAction && vocabWordOf(i)" class="save-vocab-link" :title="vocabWordOf(i)" @click="saveToVocab(i)">存为笔记</span>
         </div>
         <p v-if="!agentChat.chatHistory.length" class="empty-hint">
           {{ aiReady ? '试试上面的快捷操作，或者直接问我问题' : '还没配置 API Key，点右上角设置一下' }}
@@ -192,6 +203,11 @@
       <div v-if="agentSelectionContext" class="context-chip">
         <span class="context-chip-text">关于「{{ agentSelectionContext.text.length > 40 ? agentSelectionContext.text.slice(0, 40) + '…' : agentSelectionContext.text }}」</span>
         <CloseButton class="context-chip-close" title="不带这段上下文" @click="clearAgentSelectionContext" />
+      </div>
+      <div class="panel-opts">
+        <label class="opt">
+          <input v-model="agentChat.confirmFirst" type="checkbox" /> 先确认
+        </label>
       </div>
       <div class="panel-input">
         <textarea
@@ -219,6 +235,7 @@ import { useAgentChatStore } from '@/shared/stores/agentChatStore'
 import { useRouter } from 'vue-router'
 import { useWordStore } from '@/shared/stores/wordStore'
 import { useReaderStore } from '@/apps/reading-assistant/stores/readerStore'
+import { toast } from '@/shared/core/toast'
 import { aiSettings, isAiConfigured, aiProfiles, saveCurrentAsProfile, loadProfile, deleteProfile } from '@/shared/core/aiSettings'
 import { askAi, AiError, fetchAvailableModels } from '@/shared/core/aiClient'
 import AgentWidget from './AgentWidget.vue'
@@ -226,6 +243,11 @@ import { playWord } from '@/shared/core/audio'
 import StreakHeatmap from './StreakHeatmap.vue'
 import { getTodos, addTodo, toggleTodo, deleteTodo, getHabits, addHabit, deleteHabit, checkinHabit, type Todo, type Habit } from '@/shared/core/studyTodos'
 
+/** 新对话：清空对话、回到聊天页 */
+function newChat() {
+  agentChat.clearChat()
+  viewMode.value = 'chat'
+}
 const agentChat = useAgentChatStore()
 // openPage 工具要跳页面，这个组件原来没引 router
 const router = useRouter()
@@ -307,11 +329,19 @@ watch(quickOpen, v => { try { localStorage.setItem(QUICK_KEY, v ? '1' : '0') } c
 const currentArticleTitle = computed(() => readerStore.current?.title || '文章标题')
 
 /** 输入框跟着内容长高，最多到 7 行 */
+/**
+ * 输入框像微信那样随内容长高：一行起步，超过 MAX_INPUT 才出滚动条。
+ * 高度要算上边框（box-sizing: border-box），不然永远差 2px，一行字也会冒出滚动条压住边框。
+ */
+const MAX_INPUT = 160
 function autoGrow() {
   const el = inputEl.value
   if (!el) return
   el.style.height = 'auto'
-  el.style.height = Math.min(el.scrollHeight, 160) + 'px'
+  const border = el.offsetHeight - el.clientHeight
+  const h = el.scrollHeight + border
+  el.style.height = Math.min(h, MAX_INPUT) + 'px'
+  el.style.overflowY = h > MAX_INPUT ? 'auto' : 'hidden'
 }
 watch(input, () => nextTick(autoGrow))
 onMounted(autoGrow)
@@ -393,33 +423,46 @@ async function doAdvice() {
   scrollDown()
 }
 
-function saveToVocab(assistantIdx: number) {
-  const userMsg = agentChat.chatHistory[assistantIdx - 1]
-  if (!userMsg || userMsg.role !== 'user') return
-  const m = userMsg.content.match(/单词[：:]\s*(\S+)/) || userMsg.content.match(/^([a-zA-Z]+)\s*(什么意思|是什么)?$/)
-  const word = (m?.[1] || userMsg.content.trim().split(/\s+/)[0] || '').toLowerCase().replace(/[^a-z'-]/g, '')
+/**
+ * 这条回答是不是在讲某个词：看它前面那条用户消息。
+ * 原来不管问什么都显示「存为词库讲解」，而且拿用户消息的第一个词当单词 ——
+ * 「把两篇合并」这种消息也挂着这个按钮，点了会建出一个莫名其妙的词条。
+ */
+function vocabWordOf(assistantIdx: number): string {
+  let j = assistantIdx - 1
+  while (j >= 0 && (agentChat.chatHistory[j] as any)?.hidden) j--
+  const u = agentChat.chatHistory[j]
+  if (!u || u.role !== 'user') return ''
+  const t = u.content.trim()
+  const m =
+    /(?:单词|这个词|词)[：:]\s*([A-Za-z][A-Za-z' -]{0,30})/.exec(t) ||
+    /^([A-Za-z][A-Za-z'-]*(?: [A-Za-z'-]+){0,3})\s*[?？]?$/.exec(t) ||
+    /^([A-Za-z][A-Za-z'-]*(?: [A-Za-z'-]+){0,3})\s*(?:是)?(?:什么意思|啥意思|怎么用|怎么读|的用法|的意思|和|与|跟)/.exec(t) ||
+    /(?:讲讲|解释一下|解释|讲解)\s*([A-Za-z][A-Za-z'-]*(?: [A-Za-z'-]+){0,3})\s*$/.exec(t)
+  return m ? m[1].trim().toLowerCase() : ''
+}
+
+/**
+ * 把这段讲解记成这个词的一条笔记。
+ * 单词详情的「笔记」页能看到这个词所有的笔记（AI 讲解、手写的、阅读时划线写的），一条一条按时间排。
+ * 正在阅读助手里读的文章里给这个词划过线、划线上还没写笔记的，顺手写进那条划线 ——
+ * 这样在阅读助手的笔记栏里也看得到。
+ */
+async function saveToVocab(assistantIdx: number) {
+  const word = vocabWordOf(assistantIdx)
   if (!word) return
-  const now = new Date().toISOString()
-  let existing = wordStore.words.find(x => x.word.toLowerCase() === word)
-  if (!existing) {
-    existing = {
-      id: `w-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      word,
-      phonetic: '',
-      meanings: [{ chinese: '', partOfSpeech: '' }],
-      level: 'IELTS',
-      source: 'AI讲解',
-      status: 'unmarked',
-      createdAt: now,
-      updatedAt: now
-    }
-    wordStore.addWord(existing)
+  const text = agentChat.chatHistory[assistantIdx].content
+  const { addWordNote } = await import('@/shared/core/wordNotes')
+  const cur: any = (readerStore as any).current
+  const art: any = cur && !cur.isBook ? (readerStore.articles || []).find((x: any) => x.id === cur.id) || cur : null
+  const inArticle = !!art && (art.sentences || []).some((s: any) => String(s.en || '').toLowerCase().includes(word))
+  await addWordNote(wordStore, word, { text, source: 'AI 讲解', articleId: inArticle ? art.id : undefined, articleTitle: inArticle ? art.title : undefined })
+  if (inArticle) {
+    const marks = (art.marks || []).map((m: any) =>
+      !m.note && String(m.text || '').toLowerCase().startsWith(word) ? { ...m, note: text.slice(0, 2000) } : m)
+    if (marks.some((m: any, k: number) => m !== art.marks[k])) await readerStore.saveArticle({ ...art, marks })
   }
-  existing.detailed_explanation = agentChat.chatHistory[assistantIdx].content
-  existing.updatedAt = now
-  wordStore.setWordStatus(existing.id, existing.status || 'unmarked')
-  agentChat.pushAssistantMessage(`已存进词库：${word}`)
-  scrollDown()
+  toast(`已保存 · ${word}`)
 }
 
 const showKey = ref(false)
@@ -430,23 +473,17 @@ const availableModels = ref<string[]>([])
  * 执行模型请求的操作。
  * store 不直接依赖 wordStore/router，这里把它们喂进去。
  */
-async function doAction(i: number) {
+async function actionDeps() {
   const { getRecentLookups } = await import('@/shared/core/wordLookup')
-  await agentChat.confirmAction(i, {
-    wordStore,
-    readerStore,
-    router,
-    recentLookups: () => getRecentLookups(20)
-  })
-  /**
-   * 执行结果已经作为一条隐藏消息回填进历史，下一次说话时模型就能看到。
-   *
-   * 原来这里还有一行，调的是 store 上并不存在的 `send()`（store 里那个方法叫
-   * `sendChat`）—— 点一次「执行」必然 TypeError。而 `sendChat('')` 空串会被它开头的
-   * `if (!trimmed) return` 直接挡掉，等于什么都不做，所以这一步索性先不发。
-   * 要让它执行完立刻自己补一句，得给 store 加一个「不带新用户消息也能发起一轮」的
-   * continueChat()，那是功能改动，等你定。
-   */
+  return { wordStore, readerStore, router, recentLookups: () => getRecentLookups(20) }
+}
+/** 不需要确认的操作由 store 直接执行，这里把依赖喂进去 */
+onMounted(async () => { agentChat.setActionDeps(await actionDeps()) })
+
+/** 用户点了确认条上的「执行」（删除这类要点头的）：执行完让模型接着做 */
+async function doAction(i: number) {
+  await agentChat.confirmAction(i, await actionDeps())
+  await agentChat.continueChat()
 }
 
 const loadingModels = ref(false)
@@ -658,6 +695,10 @@ function onDragEnd(e: PointerEvent) {
 </script>
 
 <style scoped>
+.act-bar.plan { border-left: 3px solid var(--c-accent); padding-left: var(--space-xs); }
+.panel-opts { display: flex; justify-content: flex-end; padding: var(--space-2xs) var(--space-sm) 0; }
+.panel-opts .opt { font-size: var(--text-2xs); color: var(--c-text-2); display: flex; align-items: center; gap: var(--space-2xs); cursor: pointer; }
+
 .agent-panel {
   position: fixed;
   width: 360px;
@@ -699,13 +740,13 @@ function onDragEnd(e: PointerEvent) {
 }
 .panel-header:active { cursor: grabbing; }
 
-.status-dot { width: 8px; height: 8px; border-radius: 50%; background: #888; flex-shrink: 0; }
-.status-dot.on { background: #7fd88f; }
+.status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--c-text-3); flex-shrink: 0; }
+.status-dot.on { background: var(--c-success); }
 
 .panel-title { font-size: 14px; font-weight: 600; flex: 1; }
 
 .header-actions { display: flex; gap: 4px; }
-.header-btn { border: none; background: none; color: #ccc; cursor: pointer; padding: 4px; border-radius: 6px; line-height: 0; }
+.header-btn { border: none; background: none; color: var(--c-text-3); cursor: pointer; padding: 4px; border-radius: 6px; line-height: 0; }
 .header-btn:hover { color: var(--c-text-on-accent); background: rgba(255, 255, 255, 0.12); }
 .header-btn.active { color: var(--c-text-on-accent); background: rgba(255, 255, 255, 0.22); }
 
@@ -722,9 +763,9 @@ function onDragEnd(e: PointerEvent) {
 .habit-checkin {
   border: 1px solid transparent; background: var(--c-accent); color: var(--c-text-on-accent); border-radius: 10px; padding: 3px 10px; font-size: 11px; cursor: pointer;
 }
-.habit-checkin.done { background: #eef4e8; color: var(--c-success); border-color: #d8e4c8; cursor: default; }
+.habit-checkin.done { background: var(--c-success-soft); color: var(--c-success); border-color: var(--c-success-soft); cursor: default; }
 .habit-checkin:hover:not(.done) { background: color-mix(in srgb, var(--c-accent) 82%, #000); }
-.mini-del { border: none; background: none; color: #ccc; cursor: pointer; font-size: 14px; line-height: 1; padding: 0 2px; }
+.mini-del { border: none; background: none; color: var(--c-text-3); cursor: pointer; font-size: 14px; line-height: 1; padding: 0 2px; }
 .mini-del:hover { color: var(--c-danger); }
 
 .todo-row { display: flex; align-items: center; gap: 8px; padding: 5px 0; font-size: 12.5px; }
@@ -736,7 +777,7 @@ function onDragEnd(e: PointerEvent) {
 .add-row input {
   flex: 1; border: 1px solid var(--c-line); border-radius: 8px; padding: 6px 10px; font-size: 12px; outline: none;
 }
-.add-row input:focus { border-color: #999; }
+.add-row input:focus { border-color: var(--c-text-3); }
 .todo-due-input { flex: 0 0 auto !important; width: 118px; }
 .clear-chat-chip {
   margin-top: 14px; border: 1px solid color-mix(in srgb, var(--c-accent) 24%, transparent); background: color-mix(in srgb, var(--c-accent) 5%, var(--c-surface)); color: var(--c-text-2); font-size: 12px;
@@ -749,19 +790,19 @@ function onDragEnd(e: PointerEvent) {
 .s-input {
   width: 100%; border: 1px solid var(--c-line); border-radius: 8px; padding: 8px 10px; font-size: 13px; outline: none;
 }
-.s-input:focus { border-color: #999; }
+.s-input:focus { border-color: var(--c-text-3); }
 .key-row { display: flex; gap: 6px; .s-input { flex: 1; } }
 .profiles-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
 .profile-chip {
   display: flex; align-items: center; gap: 5px; background: var(--c-surface-2); border-radius: 14px; padding: 5px 10px;
   font-size: 12px; cursor: pointer; color: var(--c-text);
 }
-.profile-chip:hover { background: #e6e6e6; }
+.profile-chip:hover { background: var(--c-hover); }
 .profile-chip.on { background: var(--c-accent); color: var(--c-text-on-accent); }
 .profile-x { opacity: 0.55; &:hover { opacity: 1; } }
 .save-profile-row { display: flex; gap: 6px; margin-bottom: 12px; }
 .profile-name-input { flex: 1; border: 1px solid var(--c-line); border-radius: 8px; padding: 7px 10px; font-size: 12.5px; outline: none; }
-.profile-name-input:focus { border-color: #999; }
+.profile-name-input:focus { border-color: var(--c-text-3); }
 .s-hint {
   margin: 4px 0 10px; font-size: 11.5px; line-height: 1.65;
   color: var(--c-text-2);
@@ -773,7 +814,7 @@ function onDragEnd(e: PointerEvent) {
   border: 1px solid color-mix(in srgb, var(--c-accent) 22%, transparent);
 }
 .act-text { flex: 1; min-width: 0; font-size: 12.5px; color: var(--c-text); }
-.act-done { margin: 8px 0 0; font-size: 12.5px; color: var(--c-text-2); }
+.act-done { margin: 8px 0 0; font-size: 12.5px; color: var(--c-text-2); white-space: pre-line; max-height: 240px; overflow-y: auto; }
 
 .models-error { color: var(--c-danger); font-size: 12px; margin: 6px 0; }
 .models-grid { display: flex; flex-wrap: wrap; gap: 5px; max-height: 120px; overflow-y: auto; padding: 8px; background: var(--c-surface-2); border-radius: 8px; margin: 6px 0; }
@@ -799,8 +840,14 @@ function onDragEnd(e: PointerEvent) {
 }
 .quick-actions { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px; border-bottom: 1px solid var(--c-line); flex-shrink: 0; }
 .panel-textarea {
-  flex: 1; resize: none; overflow-y: auto; max-height: 160px;
-  padding: 8px 12px;
+  flex: 1; min-width: 0; resize: none; overflow-y: hidden; max-height: 160px;
+  box-sizing: border-box; display: block;
+  padding: 8px 14px;
+  word-break: break-word; white-space: pre-wrap;
+  scrollbar-width: thin;
+  &::-webkit-scrollbar { width: 6px; }
+  &::-webkit-scrollbar-thumb { background: var(--c-line); border-radius: 3px; }
+  &::-webkit-scrollbar-track { background: transparent; margin: 10px 0; }
   border: 1px solid var(--c-line); border-radius: 18px;
   background: var(--c-surface);
   font: inherit; line-height: 1.5; color: var(--c-text);
@@ -820,8 +867,8 @@ function onDragEnd(e: PointerEvent) {
 .article-actions-row { display: flex; flex-wrap: wrap; gap: 6px; }
 .action-result {
   margin: 8px 0 0; font-size: 12px; padding: 6px 10px; border-radius: 6px; display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  &.ok { background: #eef4e8; color: var(--c-success); }
-  &.bad { background: #f9ece9; color: var(--c-danger); }
+  &.ok { background: var(--c-success-soft); color: var(--c-success); }
+  &.bad { background: var(--c-danger-soft); color: var(--c-danger); }
 }
 .action-result-close { cursor: pointer; opacity: 0.6; &:hover { opacity: 1; } }
 
@@ -838,9 +885,9 @@ function onDragEnd(e: PointerEvent) {
 .save-vocab-link:hover { color: var(--c-text-2); }
 .thinking { color: var(--c-text-2); font-size: 12.5px; padding-left: 2px; }
 
-.panel-input { display: flex; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--c-line); flex-shrink: 0; }
+.panel-input { display: flex; align-items: flex-end; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--c-line); flex-shrink: 0; }
 .panel-input input { flex: 1; border: 1px solid var(--c-line); border-radius: 18px; padding: 8px 14px; font-size: 13px; outline: none; }
-.panel-input input:focus { border-color: #999; }
+.panel-input input:focus { border-color: var(--c-text-3); }
 .context-chip {
   display: flex; align-items: center; gap: 8px; margin: 0 12px 8px; padding: 6px 10px;
   background: #fdf3e0; border: 1px solid #ecd9ad; border-radius: 8px; flex-shrink: 0;

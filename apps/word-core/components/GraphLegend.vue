@@ -43,7 +43,7 @@
       <span class="group-label">节点</span>
       <div class="legend-items">
 
-      <div class="legend-item"><span class="dot" :style="{ background: accentColor }"></span>越大 = 关系越多（词族算在内）</div>
+      <div class="legend-item"><span class="dot" :style="{ background: accentColor }"></span>越大 = 关系越多</div>
       <div v-if="showBridge" class="legend-item">
         <svg class="line-sample" viewBox="0 0 24 8">
           <path d="M1 4 H23" stroke="currentColor" stroke-width="2" stroke-opacity="0.3" fill="none" />

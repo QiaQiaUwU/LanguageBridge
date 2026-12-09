@@ -53,6 +53,15 @@ export interface PracticeSnapshot {
   recentWords?: string[]
   /** 没有教材时按数量触发场景学习的计数，同样是可选、旧快照按 0 处理 */
   learnedSinceScenario?: number
+
+  /**
+   * 按模块编排之后的整轮计划（studyPlan.ts）和走到第几块。
+   * 改版前的快照没有它：进页面时直接把旧成绩结算掉、按新流程重排，不去硬套旧的阶段。
+   */
+  plan?: import('./studyPlan').StudyPlan
+  blockIdx?: number
+  /** 这一轮错过的词，模块检测要从里面抽前面模块的词 */
+  wrongEver?: string[]
 }
 
 function today(): string {

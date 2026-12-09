@@ -1,6 +1,7 @@
 <template>
   <button
     class="ui-icon-btn ui-fold"
+    :class="[`side-${side}`, { folded, labelled: folded && !!label }]"
     type="button"
     :title="title || (folded ? '展开' : '收起')"
     :aria-expanded="!folded"
@@ -15,7 +16,8 @@ import { computed } from 'vue'
 
 /**
  * 全项目唯一的折叠按钮。
- * side：面板贴哪边。left 面板收起时箭头朝右，down 用于上下展开的区块。
+ * 只用一个箭头：指向面板收起的方向，收起后转半圈。样式在 ui.css 的 .ui-fold。
+ * side：面板贴哪边（left / right），down 用于上下展开的区块。
  */
 const props = withDefaults(
   defineProps<{ folded: boolean; side?: 'left' | 'right' | 'down'; label?: string; icons?: [string, string]; title?: string }>(),
@@ -24,9 +26,7 @@ const props = withDefaults(
 defineEmits<{ (e: 'update:folded', v: boolean): void }>()
 
 const icon = computed(() => {
-  if (props.icons) return props.folded ? props.icons[0] : props.icons[1]
-  if (props.side === 'down') return props.folded ? 'ri-arrow-down-s-line' : 'ri-arrow-up-s-line'
-  if (props.side === 'right') return props.folded ? 'ri-side-bar-fill' : 'ri-side-bar-line'
-  return props.folded ? 'ri-menu-unfold-line' : 'ri-menu-fold-line'
+  if (props.side === 'down') return 'ri-arrow-up-s-line'
+  return props.side === 'right' ? 'ri-arrow-right-s-line' : 'ri-arrow-left-s-line'
 })
 </script>

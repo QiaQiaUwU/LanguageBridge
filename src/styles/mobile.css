@@ -1,0 +1,127 @@
+/**
+ * 手机 / 平板适配（全局壳层）。
+ *
+ * 这个项目是按桌面宽屏设计的：左侧 178px 导航 + 阅读页左右两栏。
+ * 手机上的策略：
+ *   · 竖屏：导航挪到底部做成标签栏，把整个宽度让给内容
+ *   · 横屏（高度 ≤ 540）：导航收成 48px 细轨，阅读/做题保持左右两栏 —— 这是推荐姿势
+ *   · 所有尺寸：用 dvh 代替 vh（手机地址栏伸缩时 100vh 会多出一截，底部被挡）
+ *
+ * 页面组件内部的横屏规则写在各自的 scoped 样式里（比如 ReadingAssistant.vue 末尾），
+ * 这里只管 App.vue 的壳。本文件在 main.ts 里最后导入，同等优先级时覆盖 App.vue。
+ */
+
+@supports (height: 100dvh) {
+  .app-layout { min-height: 100dvh; }
+  .side-nav { height: 100dvh; }
+  .app-main { min-height: 100dvh; }
+}
+
+/* 触屏：没有悬停，靠悬停才出现的按钮一律常显；点按区域放大 */
+@media (hover: none) and (pointer: coarse) {
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body { -webkit-tap-highlight-color: transparent; }
+  /* iOS 输入框字号小于 16px 时一聚焦就整页放大，放大后又不缩回去 */
+  input[type="text"], input[type="search"], input:not([type]), textarea, select { font-size: 16px; }
+  .nav-item { min-height: 40px; }
+}
+
+/* ---------------- 手机竖屏：底部标签栏 ---------------- */
+@media (max-width: 600px) and (orientation: portrait) {
+  .app-layout { --lb-nav-w: 0px; display: block; }
+
+  .side-nav,
+  .side-nav.collapsed {
+    position: fixed;
+    top: auto; bottom: 0; left: 0; right: 0;
+    width: 100%;
+    height: calc(54px + env(safe-area-inset-bottom, 0px));
+    padding: 4px 4px env(safe-area-inset-bottom, 0px);
+    flex-direction: row;
+    border-right: none;
+    border-top: 1px solid var(--c-line);
+    z-index: 200;
+  }
+  .side-nav .nav-head,
+  .side-nav .nav-fold { display: none; }
+  .side-nav .nav-list {
+    flex-direction: row;
+    justify-content: space-around;
+    align-items: stretch;
+    width: 100%;
+    gap: 0;
+  }
+  .side-nav .nav-item,
+  .side-nav.collapsed .nav-item {
+    flex: 1 1 0;
+    min-width: 0;
+    flex-direction: column;
+    justify-content: center;
+    gap: 2px;
+    padding: 4px 0;
+    font-size: var(--text-2xs);
+    border-radius: var(--radius-lg);
+  }
+  /* 底栏空间够显示两个字的标签，比光秃秃的图标好认 */
+  .side-nav .nav-item span { display: block !important; line-height: 1.2; }
+  .side-nav .nav-icon { font-size: var(--text-lg); width: auto; }
+
+  .article-topbar { left: 0; }
+  .app-main {
+    --lb-main-pad: var(--space-sm);
+    padding-bottom: calc(66px + env(safe-area-inset-bottom, 0px));
+  }
+  /* 悬浮助手按钮和提示条让开底栏 */
+  .floating-agent { bottom: calc(70px + env(safe-area-inset-bottom, 0px)) !important; }
+  .sync-warn, .remind-bar { bottom: calc(66px + env(safe-area-inset-bottom, 0px)); }
+}
+
+/* ---------------- 手机横屏：细轨导航，内容尽量宽 ---------------- */
+@media (orientation: landscape) and (max-height: 540px) {
+  .app-layout { --lb-nav-w: calc(48px + env(safe-area-inset-left, 0px)); }
+  .side-nav,
+  .side-nav.collapsed {
+    width: calc(48px + env(safe-area-inset-left, 0px));
+    padding: 6px 4px 6px calc(4px + env(safe-area-inset-left, 0px));
+  }
+  .side-nav .nav-head,
+  .side-nav .nav-fold,
+  .side-nav .nav-item span { display: none; }
+  .side-nav .nav-list { overflow-y: auto; scrollbar-width: none; }
+  .side-nav .nav-list::-webkit-scrollbar { display: none; }
+  .side-nav .nav-item,
+  .side-nav.collapsed .nav-item { justify-content: center; padding: 8px 0; }
+  .article-topbar { left: var(--lb-nav-w); height: 36px; }
+  .app-main {
+    --lb-main-pad: var(--space-xs);
+    padding-right: calc(var(--lb-main-pad) + env(safe-area-inset-right, 0px));
+  }
+  .storage-warning { padding: var(--space-xs) var(--space-sm); font-size: var(--text-xs); }
+  .floating-agent { right: calc(12px + env(safe-area-inset-right, 0px)) !important; }
+}
+
+/* 导出图片在手机上的「长按保存」预览层（见 shared/core/exportImage.ts） */
+.lb-save-preview {
+  position: fixed; inset: 0; z-index: 100001;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
+  background: var(--c-mask);
+  padding: 16px;
+  padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+}
+.lb-save-preview img {
+  max-width: 100%; max-height: calc(100% - 90px);
+  object-fit: contain; border-radius: var(--radius-md); background: var(--c-surface);
+  -webkit-touch-callout: default; user-select: auto;
+}
+.lb-save-preview p { color: var(--c-text-on-accent); font-size: var(--text-sm); margin: 0; text-align: center; }
+.lb-save-preview button {
+  border: none; border-radius: var(--radius-full); padding: var(--space-xs) var(--space-md);
+  background: var(--c-surface); color: var(--c-text); font-size: var(--text-sm);
+}
+
+/* 导航栏的「目录」那一面只在桌面宽度下有；手机上导航是标签栏，一直显示索引 */
+@media (max-width: 600px) and (orientation: portrait), (orientation: landscape) and (max-height: 540px) {
+  .side-nav .nav-toc, .side-nav .nav-toc-entry { display: none !important; }
+  .side-nav.toc-on .nav-list { display: flex !important; }
+}
+

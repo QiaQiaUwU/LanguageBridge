@@ -41,9 +41,10 @@ const counts = {}
 for (const f of files) {
   if (f.includes(`${join('src', 'components', 'ui')}`)) continue
   const s = readFileSync(f, 'utf8')
-  const si = s.indexOf('<script'), st = s.lastIndexOf('<style')
+  const si = s.indexOf('<script')
   const tpl = s.slice(0, si >= 0 ? si : s.length)
-  const css = st >= 0 ? s.slice(st) : ''
+  // 所有 <style> 块都要查：原来只取最后一块，有两块样式的文件（阅读助手）前面那一大块从来没查过
+  const css = [...s.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/g)].map(m => m[1]).join('\n')
   for (const r of RULES) {
     const src = r.style ? css : tpl
     const hits = src.match(r.re) || []

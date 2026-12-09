@@ -7,7 +7,7 @@
 
     <div class="toolbar">
       <input v-model="keyword" class="search" placeholder="搜索" />
-      <span class="count">共 {{ filtered.length }} 个{{ keyword ? '（已筛选）' : '' }}</span>
+      <span class="count">共 {{ filtered.length }} 个</span>
       <button v-if="selected.size" class="ghost-btn small" @click="removeSelected">
         移出（{{ selected.size }}）
       </button>
@@ -20,7 +20,7 @@
         <label class="pick">
           <input type="checkbox" :checked="selected.has(w.word)" @change="toggleSelect(w.word)" />
         </label>
-        <span class="w">{{ w.word }}</span>
+        <span v-word-popup="w.word" class="w">{{ w.word }}</span>
         <span class="zh">{{ w.zh }}</span>
         <button class="ghost-btn tiny" @click="removeOne(w.word)">移出</button>
       </li>

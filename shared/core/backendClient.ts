@@ -16,6 +16,12 @@ const BACKEND_BASE = ''
  */
 const TIMEOUT_MS = 2500
 const BULK_TIMEOUT_MS = 120_000
+/**
+ * 整份数据的读取（全部单词、全部文章、复习记录）。
+ * 电脑上是本机，2.5 秒绰绰有余；手机走 Wi-Fi 取几 MB 的 JSON 经常超过 2.5 秒，
+ * 一超时这里就返回 null，前端当成「后端没数据」，手机上于是什么都同步不到。
+ */
+const LIST_TIMEOUT_MS = 60_000
 
 /**
  * 最近一次请求失败的原因。
@@ -53,7 +59,7 @@ export async function beIsAvailable(): Promise<boolean> {
 }
 
 export async function beListArticles(): Promise<Article[] | null> {
-  return beFetch<Article[]>('/api/articles')
+  return beFetch<Article[]>('/api/articles', undefined, LIST_TIMEOUT_MS)
 }
 
 export async function beSaveArticle(article: Article): Promise<boolean> {
@@ -71,7 +77,7 @@ export async function beDeleteArticle(id: string): Promise<boolean> {
 }
 
 export async function beListArticleGroups(): Promise<ArticleGroup[] | null> {
-  return beFetch<ArticleGroup[]>('/api/article-groups')
+  return beFetch<ArticleGroup[]>('/api/article-groups', undefined, LIST_TIMEOUT_MS)
 }
 
 export async function beSaveArticleGroup(group: ArticleGroup): Promise<boolean> {
@@ -149,11 +155,11 @@ export async function beAlignAudio(articleId: string): Promise<{ sentences: Arti
 }
 
 export async function beListWords(): Promise<WordItem[] | null> {
-  return await beFetch('/api/words')
+  return await beFetch('/api/words', undefined, LIST_TIMEOUT_MS)
 }
 
 export async function beListWordGroups(): Promise<WordGroup[] | null> {
-  return await beFetch('/api/word-groups')
+  return await beFetch('/api/word-groups', undefined, LIST_TIMEOUT_MS)
 }
 
 export async function beBulkSaveWords(words: WordItem[]): Promise<boolean> {
@@ -209,11 +215,11 @@ export async function beBulkSaveWordGroups(groups: WordGroup[]): Promise<boolean
 }
 
 export async function beGetExplanationTags(): Promise<Record<string, string[]> | null> {
-  return await beFetch('/api/word-explanations/tags')
+  return await beFetch('/api/word-explanations/tags', undefined, LIST_TIMEOUT_MS)
 }
 
 export async function beListFsrs(): Promise<{ id: string; card: any }[] | null> {
-  return await beFetch('/api/fsrs')
+  return await beFetch('/api/fsrs', undefined, LIST_TIMEOUT_MS)
 }
 
 export async function beBulkSaveFsrs(rows: { id: string; card: any }[]): Promise<boolean> {
@@ -227,7 +233,7 @@ export async function beBulkSaveFsrs(rows: { id: string; card: any }[]): Promise
 }
 
 export async function beListMastered(): Promise<{ id: string }[] | null> {
-  return await beFetch('/api/mastered')
+  return await beFetch('/api/mastered', undefined, LIST_TIMEOUT_MS)
 }
 
 export async function beBulkSaveMastered(rows: { id: string }[]): Promise<boolean> {

@@ -13,7 +13,7 @@
 # ---- 依赖与构建产物 ----
 node_modules/
 dist/
-# 两条打包路线的产物：pkg 走 dist-exe，electron-builder 走 dist-desktop
+# 打包产物（dist-exe 是已停用的 pkg 路线留下的）
 dist-exe/
 dist-desktop/
 *.log
@@ -67,8 +67,5 @@ Thumbs.db
 .env
 .env.local
 *.local.json
-
-*.bat
-*.vbs
-
-public/models/
+dist-app/
+tests/agent-smoke/out.mjs

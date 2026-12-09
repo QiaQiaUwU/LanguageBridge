@@ -27,7 +27,7 @@
 
       <div v-else-if="!fromWordCore" class="setup-form">
         <div class="form-row book-multiselect">
-          <label>词书（可多选，不选=全部单词）</label>
+          <label>词书</label>
           <div class="book-chip-row">
             <button
               v-for="g in bookGroups"
@@ -47,7 +47,7 @@
             <option value="fuzzy">仅模糊</option>
             <option value="unknown+fuzzy">不认识 + 模糊</option>
             <option value="unmarked">仅未标注</option>
-            <option value="due">今日待复习（按听写表现自动排的）</option>
+            <option value="due">今日待复习</option>
           </select>
         </div>
         <div class="form-row">
@@ -117,7 +117,7 @@
              所以按模式分开：列表 = 交卷（还有空的会先问一句），单词 = 退出不结算。 -->
         <button
           class="bar-icon danger"
-          :title="viewMode === 'list' ? '交卷并结算' : '退出（不结算）'"
+          :title="viewMode === 'list' ? '交卷并结算' : '退出'"
           @click="viewMode === 'list' ? finishSession() : quitSession()"
         >
           <svg viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d="M18.3 5.7 12 12l6.3 6.3-1.4 1.4L10.6 13.4 4.3 19.7 2.9 18.3 9.2 12 2.9 5.7 4.3 4.3l6.3 6.3 6.3-6.3z"/></svg>
@@ -159,7 +159,7 @@
               @input="onTypedInput"
             />
             <button class="wm-ok" @click="answered ? next() : submit()" :disabled="retypeBlocked">
-              {{ answered ? (retypeBlocked ? '把正确拼写打一遍' : '下一个 ↵') : '确定 ↵' }}
+              {{ answered ? (retypeBlocked ? '订正' : '下一个 ↵') : '确定 ↵' }}
             </button>
           </div>
 
@@ -167,7 +167,7 @@
 
           <div class="wm-controls">
             <button class="ui-icon-btn" title="上一个" :disabled="currentIndex === 0" @click="prevWord"><i class="ri-arrow-left-s-line"></i></button>
-            <button class="icon-round play" title="发音" @click="checkIsWrong(); playCurrent()">▶</button>
+            <button class="icon-round play" title="发音" @click="checkIsWrong(); playCurrent()"><i class="ri-play-fill"></i></button>
             <button class="icon-round" title="跳过" @click="giveUp">↻</button>
           </div>
         </div>

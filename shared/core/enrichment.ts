@@ -86,6 +86,15 @@ export function applyExplanation(item: WordItem, exp: any, opts: { preserveMeani
   return touched
 }
 
+/** 本地释义库（关联的释义库文件夹 / data/word_explanations）里有没有这个词：不联网 */
+export async function hasLocalExplanation(word: string): Promise<boolean> {
+  try { return !!(await loadIndex())[word.toLowerCase().trim()] } catch { return false }
+}
+/** 只从本地释义库补（词条讲解、例句、短语、词源……），不碰网上词典。补到了返回 true */
+export async function enrichFromLocalOnly(item: WordItem): Promise<boolean> {
+  return enrichFromLocal(item)
+}
+
 async function enrichFromLocal(item: WordItem): Promise<boolean> {
   const key = item.word.toLowerCase().trim()
 
@@ -102,69 +111,6 @@ async function enrichFromLocal(item: WordItem): Promise<boolean> {
   }
 }
 
-async function enrichFromApi(item: WordItem): Promise<boolean> {
-  if (/\s/.test(item.word.trim())) return false
-  try {
-    const res = await fetch(
-      `https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(item.word.trim())}`
-    )
-    if (!res.ok) return false
-    const data = await res.json()
-    const entry = Array.isArray(data) ? data[0] : null
-    if (!entry) return false
-    let touched = false
-    if (!item.phonetic) {
-      const ph =
-        entry.phonetic ||
-        (entry.phonetics || []).map((p: any) => p.text).find((t: string) => t)
-      if (ph) {
-        item.phonetic = ph.startsWith('/') ? ph : `/${ph.replace(/^\/|\/$/g, '')}/`
-        touched = true
-      }
-    }
-    const meanings = entry.meanings || []
-    if (meanings.length) {
-      const posAbbr = (p: string) =>
-        ({
-          noun: 'n.',
-          verb: 'v.',
-          adjective: 'adj.',
-          adverb: 'adv.',
-          preposition: 'prep.',
-          conjunction: 'conj.',
-          pronoun: 'pron.',
-          interjection: 'int.',
-          exclamation: 'int.'
-        } as Record<string, string>)[p] || p
-
-      const first = item.meanings?.[0]
-      if (first && !first.partOfSpeech && meanings[0].partOfSpeech) {
-        first.partOfSpeech = posAbbr(meanings[0].partOfSpeech)
-        touched = true
-      }
-      if (first && !first.english) {
-        const def = meanings[0].definitions?.[0]?.definition
-        if (def) {
-          first.english = def
-          touched = true
-        }
-      }
-      if (!item.example_sentences || !item.example_sentences.length) {
-        for (const m of meanings) {
-          const ex = (m.definitions || []).map((d: any) => d.example).find((e: string) => e)
-          if (ex) {
-            item.example_sentences = [{ en: ex, zh: '' }]
-            touched = true
-            break
-          }
-        }
-      }
-    }
-    return touched
-  } catch {
-    return false
-  }
-}
 
 export interface EnrichProgress {
   done: number
@@ -219,14 +165,9 @@ export async function enrichWords(
   async function worker() {
     while (queue.length) {
       const item = queue.shift()!
-      let touched = await enrichFromLocal(item)
-      if (!touched) {
-        const needApi =
-          !item.phonetic ||
-          !item.example_sentences?.length ||
-          !item.meanings?.[0]?.partOfSpeech
-        if (needApi) touched = (await enrichFromApi(item)) || touched
-      }
+      // 只查本地释义库。~~本地查不到再问 api.dictionaryapi.dev~~（2026-11-05 删：本地释义库就是准，
+      // 本地没有的交给统一的 AI 补全；国外词典站国内常连不上，也和释义库对不上）
+      const touched = await enrichFromLocal(item)
       // 不管补没补上都盖戳：这次确实为这个词查过词典和接口了
       const stamped = !item.basicEnrichedAt
       item.basicEnrichedAt = new Date().toISOString()

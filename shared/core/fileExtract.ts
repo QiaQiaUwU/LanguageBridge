@@ -1,3 +1,5 @@
+import { layoutPageLines, splitSpread, type PdfItem } from './pdfLayout'
+
 let pdfjsPromise: Promise<typeof import('pdfjs-dist')> | null = null
 function loadPdfjs() {
   if (!pdfjsPromise) {
@@ -100,6 +102,57 @@ async function extractPdf(file: File): Promise<string> {
   return lines.join('\n')
 }
 
+/**
+ * PDF 每页按版面位置拼成的行（栏间 \t，见 pdfLayout）。整本真题拆分用。
+ * extractPdf 按内容流顺序拼行，分栏和表格会错位；普通文章不受影响所以那边没动。
+ */
+export async function extractPdfPages(file: File): Promise<{ pages: string[][]; pdfPage: number[] }> {
+  const pdfjsLib = await loadPdfjs()
+  const doc = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise
+  const pages: string[][] = []
+  /** 每一页对应 PDF 的第几页（横页拆成两页后两者不再相等） */
+  const pdfPage: number[] = []
+  for (let i = 1; i <= doc.numPages; i++) {
+    const page = await doc.getPage(i)
+    const content = await page.getTextContent()
+    const items: PdfItem[] = []
+    for (const it of content.items as any[]) {
+      if (!it.str || !it.transform) continue
+      const h = it.height || Math.hypot(it.transform[2], it.transform[3]) || 10
+      items.push({ str: it.str, x: it.transform[4], y: it.transform[5], w: it.width || 0, h })
+    }
+    // 一张横页扫了书的左右两页：拆开，各算一页
+    const vp = page.getViewport({ scale: 1 })
+    for (const half of splitSpread(items, vp.width, vp.height)) { pages.push(layoutPageLines(half)); pdfPage.push(i) }
+  }
+  return { pages, pdfPage }
+}
+
+/** 把指定的几页整页渲染成图（题目配图用）。页码从 1 起 */
+export async function renderPdfPages(file: File, pageNos: number[], scale = 1.4): Promise<Record<number, string>> {
+  const out: Record<number, string> = {}
+  if (!pageNos.length) return out
+  const pdfjsLib = await loadPdfjs()
+  const doc = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise
+  for (const n of pageNos) {
+    if (n < 1 || n > doc.numPages || out[n]) continue
+    try {
+      const page = await doc.getPage(n)
+      const viewport = page.getViewport({ scale })
+      const canvas = document.createElement('canvas')
+      canvas.width = viewport.width
+      canvas.height = viewport.height
+      const ctx = canvas.getContext('2d')
+      if (!ctx) continue
+      await page.render({ canvasContext: ctx, viewport } as any).promise
+      out[n] = canvas.toDataURL('image/jpeg', 0.8)
+    } catch (e) {
+      console.warn(`[导入] 第 ${n} 页渲染失败：`, e)
+    }
+  }
+  return out
+}
+
 export async function extractTextFromFile(file: File): Promise<string> {
   const ext = file.name.split('.').pop()?.toLowerCase() || ''
   if (ext === 'docx') return extractDocx(file)
@@ -109,7 +162,7 @@ export async function extractTextFromFile(file: File): Promise<string> {
 }
 
 export const SUPPORTED_IMPORT_EXTS = '.txt,.csv,.json,.md,.docx,.pdf'
-export const SUPPORTED_ARTICLE_EXTS = '.txt,.md,.html,.docx,.pdf'
+export const SUPPORTED_ARTICLE_EXTS = '.txt,.md,.html,.docx,.pdf,.zip'
 
 /**
  * 文件里的图片（作文题的图表、听力的地图），导成试题时挂到题目栏。

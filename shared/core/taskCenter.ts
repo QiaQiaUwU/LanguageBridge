@@ -120,6 +120,8 @@ const STALL_MS = 3 * 60 * 1000
 
 export function isStalled(t: RunningTask): boolean {
   if (t.status !== 'running') return false
+  // 排队等空位的不算卡住（原来排久了也标「可能卡住」，2026-12-02）
+  if (/^排队/.test(t.detail || '')) return false
   const last = (t as any).__lastTick || t.startedAt
   return Date.now() - last > STALL_MS
 }

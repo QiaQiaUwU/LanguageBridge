@@ -1,19 +1,18 @@
 <template>
   <div class="app-layout">
-    <aside class="side-nav" :class="{ collapsed: navCollapsed }">
+    <aside class="side-nav" data-own-scroll :class="{ collapsed: navCollapsed, 'toc-on': tocOn }">
       <div class="nav-head">
         <span v-if="!navCollapsed" class="logo">LanguageBridge</span>
       </div>
 
-      <FoldToggle
-        class="nav-fold"
-        :folded="navCollapsed"
-        :icons="['ri-arrow-right-s-line', 'ri-arrow-left-s-line']"
-        title="导航"
-        @update:folded="toggleNav"
-      />
+      <!-- 这一栏有两面：索引，和正在读的这本书的目录。目录的内容由阅读页送进 #nav-toc-slot -->
+      <div id="nav-toc-slot" class="nav-toc"></div>
 
       <nav class="nav-list">
+        <button v-if="navToc.has" class="nav-item nav-toc-entry" title="目录" @click="showToc">
+          <i class="nav-icon ri-list-unordered"></i>
+          <span v-if="!navCollapsed">目录</span>
+        </button>
         <router-link
           v-for="it in navItems"
           :key="it.to"
@@ -31,20 +30,24 @@
           <span v-if="!navCollapsed">手机连接</span>
         </button>
       </nav>
+
+      <FoldToggle class="nav-fold" :folded="navCollapsed" title="导航" @update:folded="toggleNav" />
     </aside>
 
-    <div v-if="readingArticleTitle" class="article-topbar">
+    <!-- 一直在 DOM 里（v-show）：阅读页把返回、换章 Teleport 进来，目标不能时有时无 -->
+    <div v-show="readingArticleTitle" class="article-topbar">
+      <div id="atb-start" class="atb-start"></div>
       <span class="header-article-title">{{ readingArticleTitle }}</span>
+      <div id="atb-nav" class="atb-nav"></div>
+      <!-- 阅读页的中英开关放这儿（2026-12-02），和笔记入口在同一边 -->
+      <div id="atb-end" class="atb-end"></div>
       <!-- 笔记面板在右边，入口就放右边。原来按钮在最左、面板在最右，
            点一个东西结果对面弹出来，方向对不上。 -->
       <FoldToggle class="header-article-toggle" side="right" :folded="!readingSidePanelOpen" @update:folded="(v: boolean) => readingSidePanelOpen = !v" />
     </div>
 
     <div v-if="storagePersisted === false && !storagePersistDismissed" class="storage-warning">
-      <span>
-        浏览器没有批准"持久化存储"，这意味着文章/单词这些数据存在浏览器本地，但理论上仍可能在磁盘空间紧张时被浏览器自动清掉，不需要你做任何操作——数据丢失极端情况下可能就是这个原因。
-        建议：定期用"导出分享包"/"从后端恢复"这类功能做个备份，或者把这个页面"添加到主屏幕/安装为应用"能提高浏览器保留数据的优先级。
-      </span>
+      <span>未获持久化存储</span>
       <CloseButton class="storage-warning-close" @click="storagePersistDismissed = true" />
     </div>
 
@@ -55,13 +58,18 @@
           <img v-if="qrUrl" :src="`https://api.qrserver.com/v1/create-qr-code/?size=200x200&margin=0&data=${encodeURIComponent(qrUrl)}`" alt="二维码" />
           <span v-else class="qr-loading">获取地址中…</span>
         </div>
-        <p class="qr-url">{{ qrUrl || '（获取中…）' }}</p>
+        <p class="qr-url">{{ qrUrl || '获取中' }}</p>
         <p v-if="qrError" class="qr-error">{{ qrError }}</p>
       </div>
     </div>
 
     <main class="app-main">
-      <router-view />
+      <!-- 阅读助手切走也不卸载：音频接着在后台播，整理、对轴任务也不中断 -->
+      <router-view v-slot="{ Component }">
+        <keep-alive include="ReadingAssistant">
+          <component :is="Component" />
+        </keep-alive>
+      </router-view>
     </main>
 
     <div v-if="syncWarn" class="sync-warn" @click="dismissSyncWarn">{{ syncWarn }}</div>
@@ -74,6 +82,8 @@
     </div>
 
     <FloatingAgentButton />
+    <!-- 长按单词打开的单词小窗口（词汇宇宙同款详解），全应用一个 -->
+    <WordUniversePopup />
     <AgentPanel />
     <CornerStack />
   </div>
@@ -83,15 +93,17 @@
 import { onSyncStatus } from '@/shared/core/syncStatus'
 import { beLastFailure } from '@/shared/core/backendClient'
 
-import { ref, onMounted, watch, onUnmounted } from 'vue'
+import { ref, onMounted, watch, onUnmounted, computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useWordStore } from '@/shared/stores/wordStore'
 import { useThemeStore } from '@/shared/stores/themeStore'
 import FloatingAgentButton from './components/FloatingAgentButton.vue'
+import WordUniversePopup from './components/WordUniversePopup.vue'
 import AgentPanel from './components/AgentPanel.vue'
 import CornerStack from './components/CornerStack.vue'
 import { storagePersisted, storagePersistDismissed } from '@/shared/core/storagePersistence'
 import { readingSidePanelOpen, readingArticleTitle } from '@/shared/core/readingPanelState'
+import { navToc } from '@/shared/core/navPanelState'
 import { agentPanelOpen } from '@/shared/core/agentPanelState'
 
 const route = useRoute()
@@ -109,6 +121,12 @@ const navCollapsed = ref(localStorage.getItem('lb-nav-collapsed') === '1')
 function toggleNav() {
   navCollapsed.value = !navCollapsed.value
   localStorage.setItem('lb-nav-collapsed', navCollapsed.value ? '1' : '0')
+}
+/** 导航栏现在显示的是目录那一面（收成图标条时只显示索引） */
+const tocOn = computed(() => navToc.has && navToc.show && !navCollapsed.value)
+function showToc() {
+  if (navCollapsed.value) toggleNav()
+  navToc.show = true
 }
 
 const navItems = [
@@ -271,9 +289,15 @@ window.addEventListener('storage', applyCustomHl)
 
 ;(window as any).__lbNowPlaying = () => {
   const g = window as any
+  const els = Array.from(document.querySelectorAll('audio')) as HTMLAudioElement[]
+  const bgEl = (g.__lbBgAudio?.el as HTMLAudioElement | undefined)
+  if (bgEl && !els.includes(bgEl)) els.push(bgEl)
   return {
-    playing: (Array.from(document.querySelectorAll('audio')) as HTMLAudioElement[])
-      .some(el => !el.paused && !el.ended && el.currentTime > 0),
+    playing: els.some(el => !el.paused && !el.ended && el.currentTime > 0),
+    // 有音频载入着（暂停也算）：悬浮球上就给播放键
+    hasAudio: (typeof g.__lbMediaHandler === 'function' || !!bgEl) && els.some(el => !!el.currentSrc || !!el.getAttribute('src')),
+    // 设置里关掉了播放操作台：桌面悬浮球也不在鼠标移上去时弹出
+    consoleOn: (() => { try { return localStorage.getItem('lb-ball-console-v2') !== 'off' } catch { return true } })(),
     title: g.__lbNowTitle || '',
     line: g.__lbNowLine || '',
     next: g.__lbNextLine || ''
@@ -281,13 +305,29 @@ window.addEventListener('storage', applyCustomHl)
 }
 ;(window as any).__lbAudioPlaying = () => {
   const els = Array.from(document.querySelectorAll('audio')) as HTMLAudioElement[]
+  const bgEl = (g.__lbBgAudio?.el as HTMLAudioElement | undefined)
+  if (bgEl && !els.includes(bgEl)) els.push(bgEl)
   return els.some(el => !el.paused && !el.ended && el.currentTime > 0)
 }
 ;(window as any).__lbMedia = (action: { type: string; value?: number }) => {
   // 具体的播放控制由阅读助手实现并注册，这里只做转发
   const h = (window as any).__lbMediaHandler
-  if (typeof h === 'function') h(action)
+  if (typeof h === 'function') return h(action)
+  // 阅读页已经卸载、音频交给了后台：这里直接控制那个音频元素
+  const bg = (window as any).__lbBgAudio as { el: HTMLAudioElement } | undefined
+  if (!bg) return
+  const el = bg.el
+  if (action.type === 'toggle') { if (el.paused) el.play().catch(() => {}); else el.pause() }
+  else if (action.type === 'prev') el.currentTime = Math.max(0, el.currentTime - 5)
+  else if (action.type === 'next') el.currentTime = Math.min(el.duration || 0, el.currentTime + 5)
+  else if (action.type === 'rate' && action.value) el.playbackRate = action.value
+  else if (action.type === 'seek' && typeof action.value === 'number') el.currentTime = action.value
 }
+// 阅读页里的音频一开始放，后台那份就停掉、交还（不会两个一起响）
+document.addEventListener('play', e => {
+  const bg = (window as any).__lbBgAudio as { el: HTMLAudioElement } | undefined
+  if (bg && e.target !== bg.el) { bg.el.pause(); delete (window as any).__lbBgAudio }
+}, true)
 
 onUnmounted(() => stopSync())
 
@@ -334,52 +374,93 @@ body {
   flex-direction: row;
 }
 
+/* 导航栏：平时不画框，靠底色和留白分区；当前页是淡底 + 左侧一道主题色 */
 .side-nav {
-  position: relative;
-  width: 178px;
+  width: var(--lb-nav-w);
   flex-shrink: 0;
   position: sticky;
   top: 0;
   height: 100vh;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 14px 10px;
+  gap: var(--space-xs);
+  padding: var(--space-sm) var(--space-xs);
   background: var(--c-surface-2);
-  border-right: 1px solid var(--c-line);
-  z-index: 100;
-  transition: width 0.18s ease;
+  z-index: var(--z-dropdown);
+  transition: width var(--dur-slow) var(--ease-std);
 }
-.side-nav.collapsed { width: 56px; padding: 14px 8px; }
 .app-layout:has(.side-nav.collapsed) { --lb-nav-w: 56px; }
-.side-nav.collapsed .nav-item { justify-content: center; padding: 9px 0; }
+/* 目录那一面：章节名比索引长，栏放宽一些 */
+@media (min-width: 821px) {
+  .app-layout:has(.side-nav.toc-on) { --lb-nav-w: 252px; }
+}
+.nav-toc { display: none; flex: 1; min-height: 0; flex-direction: column; }
+.side-nav.toc-on .nav-toc { display: flex; }
+.side-nav.toc-on .nav-list { display: none; }
+.side-nav.collapsed .nav-item { justify-content: center; padding-left: 0; padding-right: 0; }
 
 .nav-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  margin-bottom: 10px;
-  min-height: 28px;
+  gap: var(--space-xs);
+  min-height: var(--hit);
+  margin-bottom: var(--space-sm);
+  padding-left: var(--space-sm);
 }
+/*
+ * 收放把手：导航栏右边缘正中的一道细条，不占栏里的位置。
+ * 平时只是一条 4px 的浅色竖条；鼠标靠上去才鼓成一颗小胶囊、露出箭头。
+ * 按钮本身是透明的点击区（比看得见的部分宽），看得见的是 ::before。
+ */
 .nav-fold {
   position: absolute;
-  right: -12px;
+  right: calc(var(--space-sm) * -1);
   top: 50%;
   transform: translateY(-50%);
   z-index: var(--z-nav);
-  width: 24px;
-  min-width: 24px;
-  height: 48px;
+  width: var(--space-lg);
+  min-width: var(--space-lg);
+  height: 64px;
   padding: 0;
-  border: 1px solid var(--c-line);
   border-radius: var(--radius-full);
-  background: var(--c-surface);
-  box-shadow: var(--c-shadow-sm);
+  background: none;
+  color: var(--c-accent);
 }
-.nav-fold:hover { background: var(--c-surface-2); }
-.nav-fold:active { transform: translateY(-50%) scale(.94); }
-.nav-list { display: flex; flex-direction: column; gap: 3px; }
+.nav-fold:hover:not(:disabled) { background: none; color: var(--c-accent); }
+.nav-fold::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: var(--space-2xs);
+  height: 36px;
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--c-text-3) 40%, transparent);
+  transform: translate(-50%, -50%);
+  transition:
+    width var(--dur-base) var(--ease-std),
+    height var(--dur-base) var(--ease-std),
+    background var(--dur-base),
+    box-shadow var(--dur-base);
+}
+.nav-fold i {
+  position: relative;
+  font-size: var(--icon-sm);
+  opacity: 0;
+  transition: opacity var(--dur-base), transform var(--dur-slow) var(--ease-std);
+}
+.nav-fold:hover::before,
+.nav-fold:focus-visible::before {
+  width: 18px;
+  height: 48px;
+  background: color-mix(in srgb, var(--c-surface) 88%, transparent);
+  backdrop-filter: blur(10px);
+  box-shadow: var(--c-shadow-sm), 0 0 0 1px var(--c-line-soft);
+}
+.nav-fold:hover i,
+.nav-fold:focus-visible i { opacity: 1; }
+.nav-fold:active:not(:disabled) { transform: translateY(-50%) scale(.94); }
+.nav-list { display: flex; flex-direction: column; gap: var(--space-2xs); }
 
 /* left 用变量，不写死 178px —— 侧栏收起后是 56px，写死就整条错位 */
 .article-topbar {
@@ -390,29 +471,38 @@ body {
   height: 44px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
-  padding: 0 18px;
-  background: var(--c-surface-2);
-  border-bottom: 1px solid var(--c-line);
+  padding: 0 18px 0 8px;
+  background: color-mix(in srgb, var(--c-surface) 82%, transparent);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--c-line-soft);
   z-index: 80;
 }
 .side-nav.collapsed ~ .article-topbar { left: 56px; }
+.atb-start { display: flex; align-items: center; flex-shrink: 0; }
+.atb-start:not(:has(> *)) { display: none; }
+.atb-nav { flex: 1; min-width: 0; display: flex; align-items: center; height: 100%; }
+.atb-nav:not(:has(> *)) { display: none; }
+.atb-end { display: flex; align-items: center; gap: var(--space-xs); flex-shrink: 0; }
+.atb-end:not(:has(> *)) { display: none; }
+/* 换章的下拉里已经有这一章的名字，顶栏的标题就不再重复 */
+.article-topbar:has(.atb-nav > *) .header-article-title { display: none; }
+.header-article-title { flex: 1; min-width: 0; }
 
 @media (max-width: 820px) {
   .app-layout { --lb-nav-w: 56px; }
-  .side-nav { width: 56px; padding: 14px 8px; }
   .side-nav .nav-item span, .side-nav .logo, .side-nav .nav-search { display: none; }
-  .side-nav .nav-item { justify-content: center; padding: 9px 0; }
+  .side-nav .nav-item { justify-content: center; padding-left: 0; padding-right: 0; }
+  .side-nav .nav-fold, .side-nav .nav-toc { display: none !important; }
+  .side-nav .nav-list { display: flex !important; }
   .article-topbar { left: 56px; }
 }
 
 .storage-warning {
-  background: #fdf0ec;
-  border-bottom: 1px solid #f0d0c5;
-  color: #93472e;
-  font-size: 13px;
-  padding: 10px 24px;
+  background: var(--c-warn-soft);
+  color: var(--c-warn);
+  font-size: var(--text-sm);
+  padding: var(--space-xs) var(--space-md);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -422,7 +512,7 @@ body {
 .storage-warning-close {
   border: none;
   background: none;
-  color: #93472e;
+  color: var(--c-warn);
   cursor: pointer;
   font-size: 16px;
   flex-shrink: 0;
@@ -431,10 +521,13 @@ body {
 }
 
 .logo {
-  font-size: 20px;
+  font-size: var(--text-lg);
   font-weight: 700;
+  letter-spacing: -.01em;
   color: var(--c-accent);
-  flex-shrink: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .header-article-bar {
@@ -463,41 +556,54 @@ body {
 }
 
 .nav-item {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 11px;
-  font-size: 13.5px;
+  gap: var(--space-sm);
+  height: 38px;
+  padding: 0 var(--space-sm);
+  font-size: var(--text-sm);
   white-space: nowrap;
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   text-decoration: none;
   color: var(--c-text-2);
-  font-size: 14px;
-  transition: all 0.2s;
+  transition: background var(--dur-base), color var(--dur-base);
 }
 
 .nav-item:hover {
-  background: color-mix(in srgb, var(--c-accent) 12%, transparent);
-  color: var(--c-accent);
+  background: var(--c-hover);
+  color: var(--c-text);
 }
 
 .nav-item.active {
+  background: var(--c-accent-soft);
+  color: var(--c-accent);
+  font-weight: 600;
+}
+.nav-item.active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 25%;
+  bottom: 25%;
+  width: var(--space-2xs);
+  border-radius: var(--radius-full);
   background: var(--c-accent);
-  color: white;
 }
 
 .nav-icon {
   flex-shrink: 0;
-  font-size: 17px;
+  font-size: var(--icon);
   line-height: 1;
-  width: 17px;
+  width: var(--icon);
   text-align: center;
 }
-.nav-qr-btn, .nav-theme-btn {
+.nav-qr-btn, .nav-theme-btn, .nav-toc-entry {
   border: none;
   background: none;
   cursor: pointer;
-  font: inherit;
+  font-family: inherit;
+  text-align: left;
 }
 
 .qr-overlay {

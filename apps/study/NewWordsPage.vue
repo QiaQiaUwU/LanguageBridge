@@ -42,13 +42,11 @@
       </div>
     </section>
 
-    <p v-if="!filtered.length" class="empty">
-      {{ words.length ? '当前筛选下没有词。' : '还没有生词。在词汇中心把词标成「不认识」或「模糊」，它们会出现在这里。' }}
-    </p>
+    <EmptyState v-if="!filtered.length" />
 
     <ul v-else class="rows">
       <li v-for="w in filtered" :key="w.id" class="row">
-        <span class="w">{{ w.word }}</span>
+        <span v-word-popup="w.word" class="w">{{ w.word }}</span>
         <span class="ph">{{ w.phonetic }}</span>
         <span class="zh">{{ w.meanings?.[0]?.chinese }}</span>
         <span class="badge" :class="w.status">{{ w.status === 'unknown' ? '不认识' : '模糊' }}</span>

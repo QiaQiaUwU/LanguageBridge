@@ -41,12 +41,13 @@ const records = ref<DictationRecord[]>([])
 const list = computed(() => {
   const k = q.value.trim().toLowerCase()
   return reader.articles
-    .filter(a => !a.isBook && a.sentences?.some(s => s.en?.trim()))
+    // 逐句听写要听原声：只列配了音频的
+    .filter(a => !a.isBook && (a.audioUrl || a.audioFileName) && a.sentences?.some(s => s.en?.trim()))
     .filter(a => !k || a.title.toLowerCase().includes(k))
     .map(a => ({
       id: a.id,
       title: a.title,
-      count: a.sentences.filter(s => s.en?.trim()).length,
+      count: a.sentences.filter(s => s.en?.trim() && !s.head && !s.label).length,
       timed: !!a.audioUrl && a.sentences.some(s => s.audioStart != null),
       time: a.updatedAt || a.createdAt || ''
     }))

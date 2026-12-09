@@ -42,7 +42,7 @@ if not exist node_modules (
 
 echo.
 echo ============ [2/3] 构建前端 ============
-call npm run build
+call npm run build:app
 if errorlevel 1 goto fail
 
 echo.
@@ -58,17 +58,14 @@ echo ==========================================
 echo   打包完成
 echo ==========================================
 echo.
-echo 产物：dist-desktop\LanguageBridge-桌面版.exe
-echo 这一个文件就能发给别人，双击运行。
+echo 产物在 dist-desktop\ 里，有两个：
+echo   LanguageBridge-安装版-*.exe     推荐。双击安装，桌面和开始菜单自动出现图标，之后点图标就能用
+echo   LanguageBridge-免安装版-*.exe   单文件，放哪都能跑；每次启动先解压，第一次打开要等十几秒
 echo.
 echo 注意 dist-desktop\win-unpacked\ 是中间产物，不用管、也不要单独发。
 echo.
-if exist "dist-desktop\LanguageBridge-桌面版.exe" (
-  for %%F in ("dist-desktop\LanguageBridge-桌面版.exe") do echo 文件大小：%%~zF 字节
-  echo.
-  choice /c YN /n /m "打开所在文件夹？[Y/N] "
-  if not errorlevel 2 explorer "dist-desktop"
-)
+choice /c YN /n /m "打开所在文件夹？[Y/N] "
+if not errorlevel 2 explorer "dist-desktop"
 goto end
 
 :failDeps

@@ -15,6 +15,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rename
 import { spawn, spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
+import { gzipSync } from 'node:zlib'
+import { mkdirSync as mkdirModel, renameSync as renameModel, writeFileSync as writeModel } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { mapToWordItem } from './importVocabverse.mjs'
@@ -30,9 +32,23 @@ function isPlaceholderMorphemes(m) {
   return !!m.root?.form && !String(m.root.meaning || '').trim()
 }
 
+/**
+ * 发 JSON。大的（整份单词、整份文章）压缩了再发。
+ *
+ * 电脑上是本机回环，几 MB 也是一瞬间；手机走 Wi-Fi 取同一份数据要好几秒，
+ * 前端等不到就当成「没连上」，于是手机上什么都是 0。JSON 压缩后通常只剩一两成。
+ * 客户端支不支持 gzip 由 handleDataApi 记在 res.__gzip 上。
+ */
 function sendJson(res, status, data) {
+  const body = data === undefined ? '' : JSON.stringify(data)
+  if (res.__gzip && body.length > 2048) {
+    const zipped = gzipSync(body)
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding', 'Content-Length': zipped.length })
+    res.end(zipped)
+    return
+  }
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
-  res.end(data === undefined ? '' : JSON.stringify(data))
+  res.end(body)
 }
 
 /**
@@ -150,6 +166,65 @@ export function setMediaRoot(rootDir, resourcesDir) {
   MEDIA_ROOT = rootDir
   MEDIA_DIR = join(resourcesDir || join(rootDir, 'resources'), 'media')
   migrateLegacyMedia(join(rootDir, 'data', 'media'), MEDIA_DIR)
+}
+
+/**
+ * 别处可能放着音频的目录。
+ *
+ * 同一台机器上数据目录可能不止一个：源码版用项目文件夹，桌面版默认用 %APPDATA%\\LanguageBridge，
+ * 托盘里还能改指到别处。文章记录会跟着浏览器里的那份同步到新目录，音频文件却不会 ——
+ * 于是文章上记着 /api/media/file/audio-xxx.wav，这个目录里却没有这个文件。
+ * 取不到的时候到这些目录里找，找到就拷进当前目录，以后就在这边了。
+ */
+let MEDIA_FALLBACKS = []
+export function setMediaFallbacks(dirs) {
+  MEDIA_FALLBACKS = [...new Set((dirs || []).filter(Boolean))]
+}
+function healMedia(name, target) {
+  for (const dir of MEDIA_FALLBACKS) {
+    try {
+      const src = join(dir, name)
+      if (dir === dirname(target) || !existsSync(src)) continue
+      writeFileSync(target, readFileSync(src))
+      console.log(`音频 ${name} 从 ${dir} 拷到了当前数据目录`)
+      return true
+    } catch { /* 这个目录读不了就看下一个 */ }
+  }
+  return false
+}
+
+const ALIGN_MODEL_FILE = 'wav2vec2-base-960h.quantized.onnx'
+const ALIGN_MODEL_SOURCES = [
+  'https://hf-mirror.com/Xenova/wav2vec2-base-960h/resolve/main/onnx/model_quantized.onnx',
+  'https://huggingface.co/Xenova/wav2vec2-base-960h/resolve/main/onnx/model_quantized.onnx',
+  'https://huggingface.co/onnx-community/wav2vec2-base-960h-ONNX/resolve/main/onnx/model_quantized.onnx'
+]
+/** 真模型有几十 MB，开头不是网页、JSON、git-lfs 指针。先写临时文件再改名，免得留下半截的 */
+function saveAlignModel(dir, buf) {
+  if (!buf || buf.length < 1024 * 1024) return false
+  if (/^\s*(<|\{|version https:\/\/git-lfs)/i.test(buf.subarray(0, 200).toString('utf8'))) return false
+  try {
+    mkdirModel(dir, { recursive: true })
+    const tmp = join(dir, ALIGN_MODEL_FILE + '.part')
+    writeModel(tmp, buf)
+    renameModel(tmp, join(dir, ALIGN_MODEL_FILE))
+    return true
+  } catch { return false }
+}
+let alignModelJob = null
+function ensureAlignModel(dir) {
+  if (alignModelJob) return alignModelJob
+  alignModelJob = (async () => {
+    for (const url of ALIGN_MODEL_SOURCES) {
+      try {
+        const r = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(10 * 60 * 1000) })
+        if (!r.ok) continue
+        if (saveAlignModel(dir, Buffer.from(await r.arrayBuffer()))) { console.log('对轴模型已下载到 ' + dir); return true }
+      } catch { /* 这个源不通，换下一个 */ }
+    }
+    return false
+  })().finally(() => { alignModelJob = null })
+  return alignModelJob
 }
 
 function mediaDir() {
@@ -311,6 +386,7 @@ async function handleMediaExtract(req, res) {
 }
 
 export async function handleDataApi(req, res, store, urlPath) {
+  res.__gzip = /\bgzip\b/.test(String(req.headers['accept-encoding'] || ''))
   const method = req.method
 
   // ===== 健康检查（前端探测"后端"在不在跑用）=====
@@ -353,7 +429,8 @@ export async function handleDataApi(req, res, store, urlPath) {
     const rawExt = String(new URL(req.url, 'http://x').searchParams.get('ext') || 'wav')
       .replace(/[^a-z0-9]/gi, '').toLowerCase()
     const ext = ['mp3', 'wav', 'm4a', 'ogg', 'aac', 'flac', 'webm'].includes(rawExt) ? rawExt : 'wav'
-    const outName = `audio-${Date.now().toString(36)}.${ext}`
+    // 时间戳后面带一段随机数：批量存的时候同一毫秒会来好几个，只用时间戳会互相覆盖
+    const outName = `audio-${Date.now().toString(36)}-${randomUUID().slice(0, 6)}.${ext}`
     const out = join(mediaDir(), outName)
     try {
       await new Promise((resolve, reject) => {
@@ -382,7 +459,8 @@ export async function handleDataApi(req, res, store, urlPath) {
     // 只允许取这个目录下的文件名，挡掉 ../ 之类
     if (/[\\/]|\.\./.test(name)) { res.writeHead(400); res.end('bad name'); return true }
     const f = join(mediaDir(), name)
-    if (!existsSync(f)) { res.writeHead(404); res.end('not found'); return true }
+    // 这里没有：去别的数据目录里找（桌面版和浏览器版各用各的目录时，文件在另一边），找到就拷过来
+    if (!existsSync(f) && !healMedia(name, f)) { res.writeHead(404); res.end('not found'); return true }
     const stat = statSync(f)
     res.writeHead(200, {
       'Content-Type': name.endsWith('.mp3') ? 'audio/mpeg' : 'application/octet-stream',
@@ -390,6 +468,80 @@ export async function handleDataApi(req, res, store, urlPath) {
       'Accept-Ranges': 'bytes'
     })
     createReadStream(f).pipe(res)
+    return true
+  }
+
+  // ===== 数据管理：回收站、没用到的音频（设置 › 数据管理）=====
+  if (urlPath === '/api/maintenance/trash' && method === 'GET') {
+    // 只回传列表要的字段，不把整篇正文传过去
+    sendJson(res, 200, store.listTrash().map(t => ({
+      file: t.file, deletedAt: t.deletedAt, size: t.size,
+      id: t.article.id, title: t.article.title, isBook: !!t.article.isBook,
+      partOfBook: t.article.partOfBook || '', chapters: (t.article.chapterIds || []).length,
+      audioUrl: t.article.audioUrl || ''
+    })))
+    return true
+  }
+  if (urlPath === '/api/maintenance/trash/restore' && method === 'POST') {
+    const { files } = await readJsonBody(req)
+    const groups = store.readCollection('article_groups')
+    const nameOf = gid => groups.find(g => g.id === gid)?.name
+    sendJson(res, 200, store.restoreTrash(Array.isArray(files) ? files : [], nameOf))
+    return true
+  }
+  if (urlPath === '/api/maintenance/trash/purge' && method === 'POST') {
+    const { files, all } = await readJsonBody(req)
+    sendJson(res, 200, { removed: store.purgeTrash(all ? 'all' : Array.isArray(files) ? files : []) })
+    return true
+  }
+  if (urlPath === '/api/maintenance/media' && method === 'GET') {
+    /*
+     * resources/media 里的音频，哪些还有文章在用。回收站里的文章用着的也算「在用」（恢复后还要播）。
+     * 没人用的：删文章时音频不跟着删留下的、导入失败留下的、拆整套听力时的原文件。
+     */
+    const refOf = a => String(a?.audioUrl || '').split('/api/media/file/')[1] || ''
+    const used = new Set(store.readCollection('articles').map(refOf).filter(Boolean))
+    const inTrash = new Set(store.listTrash().map(t => refOf(t.article)).filter(Boolean))
+    const files = []
+    for (const f of readdirSync(mediaDir())) {
+      const full = join(mediaDir(), f)
+      let st
+      try { st = statSync(full) } catch { continue }
+      if (!st.isFile()) continue
+      files.push({ name: f, size: st.size, mtime: st.mtimeMs, used: used.has(f) ? 'article' : inTrash.has(f) ? 'trash' : '' })
+    }
+    sendJson(res, 200, files)
+    return true
+  }
+  if (urlPath === '/api/maintenance/media/purge' && method === 'POST') {
+    const { names } = await readJsonBody(req)
+    const refOf = a => String(a?.audioUrl || '').split('/api/media/file/')[1] || ''
+    const used = new Set([...store.readCollection('articles'), ...store.listTrash().map(t => t.article)].map(refOf).filter(Boolean))
+    let removed = 0
+    for (const n of Array.isArray(names) ? names : []) {
+      // 只删确实没人用的，前端列表过时了也不会误删
+      if (/[\\/]|\.\./.test(n) || used.has(n)) continue
+      const f = join(mediaDir(), n)
+      if (existsSync(f)) { unlinkSync(f); removed++ }
+    }
+    sendJson(res, 200, { removed })
+    return true
+  }
+  if (urlPath === '/api/media/cut' && method === 'POST') {
+    /*
+     * 从一个音频里剪出一段另存（拆六级整套听力用）。有 ffmpeg 用它原样剪（-c copy，不重新编码）；
+     * 没有返回 501，前端自己在浏览器里剪。
+     */
+    const { file, start, end } = await readJsonBody(req)
+    if (!/^[\w.-]+$/.test(String(file || '')) || !(end > start)) return sendJson(res, 400, { error: 'bad args' }), true
+    const src = join(mediaDir(), file)
+    if (!existsSync(src)) return sendJson(res, 404, { error: 'not found' }), true
+    if (!hasFfmpeg()) return sendJson(res, 501, { error: 'no ffmpeg' }), true
+    const ext = (file.split('.').pop() || 'mp3').toLowerCase()
+    const outName = `audio-${Date.now().toString(36)}-${randomUUID().slice(0, 6)}.${ext}`
+    const r = spawnSync('ffmpeg', ['-y', '-loglevel', 'error', '-ss', String(start), '-to', String(end), '-i', src, '-c', 'copy', join(mediaDir(), outName)])
+    if (r.status !== 0 || !existsSync(join(mediaDir(), outName))) return sendJson(res, 500, { error: String(r.stderr || 'ffmpeg failed').slice(0, 300) }), true
+    sendJson(res, 200, { ok: true, file: outName, url: `/api/media/file/${outName}`, size: statSync(join(mediaDir(), outName)).size })
     return true
   }
 
@@ -480,13 +632,43 @@ export async function handleDataApi(req, res, store, urlPath) {
    * 设 localStorage 才会用它 —— 没人知道，于是每次都去下载、每次都失败。
    */
   if (urlPath === '/api/local-models' && method === 'GET') {
-    // 程序自己的目录（scripts/..），不是数据目录
-    const dir = join(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'models')
-    let files = []
-    try {
-      if (existsSync(dir)) files = readdirSync(dir).filter(f => /\.onnx$/i.test(f))
-    } catch { /* 读不到就当没有 */ }
-    sendJson(res, 200, files.map(f => `/models/${f}`))
+    /**
+     * 对轴模型由后端管，存在数据目录的 resources/models/ 里，下载过一次就一直在。
+     *
+     * 原来模型是浏览器自己下、存在浏览器的缓存里。浏览器按端口分开存，
+     * 服务换一次端口就得重新下一遍，而 huggingface 在国内经常连不上 —— 于是「模型拿不到」反复出现。
+     * ?ensure=1：本地一份都没有时，由后端去下（镜像优先），下完再回答。
+     */
+    const pubDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'models')
+    const keptDir = join(store.RESOURCES_DIR, 'models')
+    const list = () => {
+      const out = []
+      for (const dir of [keptDir, pubDir]) {
+        try {
+          // 小于 1MB 的不是真模型（git-lfs 指针、占位文件、下载失败存下的网页）
+          if (existsSync(dir)) for (const f of readdirSync(dir)) {
+            if (/\.onnx$/i.test(f) && statSync(join(dir, f)).size >= 1024 * 1024 && !out.includes(`/models/${f}`)) out.push(`/models/${f}`)
+          }
+        } catch { /* 读不到就当没有 */ }
+      }
+      return out
+    }
+    let files = list()
+    if (!files.length && new URL(req.url, 'http://x').searchParams.get('ensure')) {
+      await ensureAlignModel(keptDir)
+      files = list()
+    }
+    sendJson(res, 200, files)
+    return true
+  }
+  // 浏览器自己下到了模型：交一份给后端存着，以后哪个端口、哪台设备都不用再下
+  if (urlPath === '/api/local-models/put' && method === 'POST') {
+    const keptDir = join(store.RESOURCES_DIR, 'models')
+    const chunks = []
+    for await (const c of req) chunks.push(c)
+    const buf = Buffer.concat(chunks)
+    if (!saveAlignModel(keptDir, buf)) { sendJson(res, 400, { error: '不是有效的模型文件' }); return true }
+    sendJson(res, 200, { ok: true, size: buf.length })
     return true
   }
 

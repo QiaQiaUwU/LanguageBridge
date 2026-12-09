@@ -76,7 +76,7 @@
     background: var(--lb-custom-hl, #8a4b3a); color: #fff;
     display: flex; align-items: center; justify-content: center;
     box-shadow: 0 4px 16px rgba(0, 0, 0, .3);
-    cursor: pointer; transition: transform .15s ease;
+    cursor: grab; transition: transform .15s ease; touch-action: none;
   }
   #ball:hover { transform: scale(1.06); }
   #badge {
@@ -134,7 +134,6 @@
         <button class="r-btn" data-rate="1.25">1.25x</button>
       </div>
       <div class="row" data-act="open">打开主窗口</div>
-      <div class="p-tip">点一下球是对话，长按是这个面板</div>
     </div>
     <div id="ball">
       <span id="badge"></span>
@@ -206,6 +205,30 @@
   })
 
   /**
+   * 后台有音频在播时，鼠标移到球上直接弹出操作台，移开收起（像网易云的迷你播放器）。
+   * 设置里关掉了「播放操作台」就不弹，长按照样能打开。
+   */
+  let consoleOn = true
+  let hoverCloseTimer = null
+  ball.addEventListener('mouseenter', () => {
+    clearTimeout(hoverCloseTimer)
+    if (!audioPlaying || !consoleOn || panel.classList.contains('on')) return
+    panel.classList.add('on')
+    window.lbBall?.resize(260, 300)
+    window.lbBall?.setOverBall(true)
+  })
+  panel.addEventListener('mouseenter', () => clearTimeout(hoverCloseTimer))
+  wrap.addEventListener('mouseleave', () => {
+    clearTimeout(hoverCloseTimer)
+    hoverCloseTimer = setTimeout(() => {
+      if (!panel.classList.contains('on')) return
+      panel.classList.remove('on')
+      window.lbBall?.resize(260, 120)
+      window.lbBall?.setOverBall(false)
+    }, 450)
+  })
+
+  /**
    * 点一下展开播放面板、再点一下折叠；长按（500ms）直接开对话窗口。
    * 长按之后抬手不该顺带触发展开，所以用 longPressed 挡一下 click。
    */
@@ -230,7 +253,11 @@
 
   window.lbBall?.onAudio?.(info => {
     const p = info && typeof info === 'object' ? info.playing : info
-    audioPlaying = !!p
+    // 有音频载入着（暂停也算）就能调出操作台；播放键跟着状态变
+    audioPlaying = !!p || !!(info && info.hasAudio)
+    consoleOn = !(info && info.consoleOn === false)
+    const tg = document.querySelector('[data-media="toggle"]')
+    if (tg) tg.textContent = p ? '⏸' : '▶'
     ball.classList.toggle('has-audio', audioPlaying)
 
     if (audioPlaying && info && info.line) {
@@ -255,9 +282,23 @@
    * 操作台只在播客真的在放的时候才有意义，所以放在长按，
    * 而且没有音频在播时长按不给面板（省得点开一个空的）。
    */
-  ball.addEventListener('pointerdown', () => {
+  /**
+   * 拖动 + 点击 + 长按 共用一套指针事件。
+   *
+   * 原来球是钉死在右下角的，挡住了东西也挪不走。现在：按下后移动超过 4px 就算拖动，
+   * 拖动时既不触发点击也不触发长按；松手由主进程负责贴边、记住位置。
+   */
+  let downAt = null
+  let dragging = false
+  let justDragged = false
+  ball.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return
+    downAt = { x: e.screenX, y: e.screenY }
+    dragging = false
     longPressed = false
+    try { ball.setPointerCapture(e.pointerId) } catch (_) {}
     pressTimer = setTimeout(() => {
+      if (dragging) return
       longPressed = true
       if (!audioPlaying) {
         // 没有音频在跑：抖一下表示"现在没有可操作的东西"
@@ -270,12 +311,33 @@
       window.lbBall?.setOverBall(true)
     }, 500)
   })
+  ball.addEventListener('pointermove', e => {
+    if (!downAt) return
+    if (!dragging && Math.hypot(e.screenX - downAt.x, e.screenY - downAt.y) > 4) {
+      dragging = true
+      clearPress()
+      window.lbBall?.dragStart?.()
+    }
+    if (dragging) window.lbBall?.dragMove?.()
+  })
   const clearPress = () => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null } }
-  ball.addEventListener('pointerup', clearPress)
-  ball.addEventListener('pointerleave', clearPress)
+  const endPointer = () => {
+    clearPress()
+    if (dragging) {
+      window.lbBall?.dragEnd?.()
+      justDragged = true
+      setTimeout(() => { justDragged = false }, 50)
+    }
+    dragging = false
+    downAt = null
+  }
+  ball.addEventListener('pointerup', endPointer)
+  ball.addEventListener('pointercancel', endPointer)
+  ball.addEventListener('contextmenu', e => { e.preventDefault(); window.lbBall?.menu?.() })
 
   ball.addEventListener('click', () => {
-    // 长按之后抬手不该顺带触发点击
+    // 长按、拖动之后抬手不该顺带触发点击
+    if (justDragged) return
     if (longPressed) { longPressed = false; return }
     panel.classList.remove('on')
     window.lbBall?.resize(260, 120)

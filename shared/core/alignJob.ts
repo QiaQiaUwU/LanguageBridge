@@ -48,10 +48,32 @@ function maxConcurrent(): number {
 }
 
 const workers = new Map<string, Worker>()
+
+/**
+ * Worker 报错却没有说明（err.message 是空的）时，查清楚是哪一种，别只说「Worker 出错」：
+ *   - 脚本根本没取到：地址 404、或者服务端把它当成页面路由回了 index.html
+ *   - 脚本取到了、跑着跑着整个进程没了：多半是内存不够（WASM 推理时）
+ * 2026-11-21 用户截图：强制对齐只显示「Worker 出错」，看不出是哪边的问题。
+ */
+export async function explainWorkerError(err: ErrorEvent | Event, url: string): Promise<string> {
+  const e = err as ErrorEvent
+  if (e?.message) return e.filename ? `${e.message}（${e.filename.split('/').pop()}:${e.lineno}）` : e.message
+  try {
+    const res = await fetch(url, { cache: 'no-store' })
+    if (!res.ok) return `对轴程序没加载上（${url} HTTP ${res.status}）`
+    const type = res.headers.get('content-type') || ''
+    if (/html/i.test(type)) return `对轴程序没加载上（${url} 返回的是网页，不是脚本）`
+  } catch {
+    return `对轴程序没加载上（${url} 取不到，后端没在运行？）`
+  }
+  return '对轴进程意外退出（多半是内存不够）。可以先用「按长度估算」，或关掉别的程序再试'
+}
 const queue: { articleId: string; title: string; pcm: Float32Array }[] = []
 
 const MODEL_SOURCES = [
   'https://huggingface.co/Xenova/wav2vec2-base-960h/resolve/main/onnx/model_quantized.onnx',
+  // 国内 huggingface.co 常连不上，走镜像
+  'https://hf-mirror.com/Xenova/wav2vec2-base-960h/resolve/main/onnx/model_quantized.onnx',
   'https://huggingface.co/onnx-community/wav2vec2-base-960h-ONNX/resolve/main/onnx/model_quantized.onnx',
   'https://huggingface.co/Xenova/wav2vec2-base-960h/resolve/main/onnx/model.onnx'
 ]
@@ -111,7 +133,8 @@ async function modelUrlsFor(): Promise<string[]> {
   if (custom) return [custom]
   if (localModels === null) {
     try {
-      const res = await fetch('/api/local-models')
+      // ensure=1：后端一份都没有时由它去下（下完存在 resources/models/，以后不用再下）
+      const res = await fetch('/api/local-models?ensure=1')
       const list = res.ok ? await res.json() : []
       localModels = Array.isArray(list) ? list.filter(u => typeof u === 'string') : []
     } catch {
@@ -119,6 +142,11 @@ async function modelUrlsFor(): Promise<string[]> {
     }
   }
   return [...localModels, ...MODEL_SOURCES]
+}
+
+/** 任务中心里的类别：六级整段对轴再拆的那种叫「拆分」，别的都是「对轴」 */
+function kindOf(articleId: string): string {
+  return articleId.startsWith('cetsplit:') ? '拆分' : '对轴'
 }
 
 function spawn(articleId: string, title: string, pcm: Float32Array) {
@@ -133,7 +161,7 @@ function spawn(articleId: string, title: string, pcm: Float32Array) {
 
   startTask({
     id: 'align:' + articleId,
-    kind: '对轴',
+    kind: kindOf(articleId),
     subject: title || articleId,
     detail: '准备…',
     cancel: () => cancelAlignJob(articleId)
@@ -175,17 +203,18 @@ function spawn(articleId: string, title: string, pcm: Float32Array) {
        */
       const noModel = /模型源都下不动|下载失败|Failed to fetch|NetworkError/i.test(d.message || '')
       failTask('align:' + articleId, noModel
-        ? '模型拿不到（离线或被墙）。可以先用「按长度估算」，或把 onnx 放进 public/models/'
+        ? '模型拿不到（离线或被墙）。可以先用「按长度估算」，或把 onnx 放进 resources/models/'
         : d.message)
       cleanup()
     }
   }
   w.onerror = err => {
-    const msg = err.message || 'Worker 出错'
-    job.error = msg
     job.running = false
-    failTask('align:' + articleId, msg)
     cleanup()
+    void explainWorkerError(err, '/align-worker.js').then(msg => {
+      job.error = msg
+      failTask('align:' + articleId, msg)
+    })
   }
 
   // pcm 用 transfer 交出去，避免复制几十兆
@@ -219,7 +248,7 @@ export function startAlignJob(articleId: string, pcm: Float32Array, title = ''):
     queue.push({ articleId, title, pcm })
     startTask({
       id: 'align:' + articleId,
-      kind: '对轴',
+      kind: kindOf(articleId),
       subject: title || articleId,
       detail: '排队中',
       cancel: () => cancelAlignJob(articleId)
@@ -260,7 +289,7 @@ export function transcribeWithWhisper(
       if (d.type === 'done') { done(() => resolve(d.text || '')); return }
       if (d.type === 'error') done(() => reject(new Error(d.message)))
     }
-    w.onerror = err => done(() => reject(new Error(err.message || 'Worker 出错')))
+    w.onerror = err => { w.terminate(); void explainWorkerError(err, '/whisper-worker.js').then(m => reject(new Error(m))) }
 
     w.postMessage({ pcm, modelId }, [pcm.buffer])
   })
@@ -286,7 +315,7 @@ export function transcribeRecording(
       }
       if (d.type === 'error') done(() => reject(new Error(d.message)))
     }
-    w.onerror = err => done(() => reject(new Error(err.message || 'Worker 出错')))
+    w.onerror = err => { w.terminate(); void explainWorkerError(err, '/align-worker.js').then(m => reject(new Error(m))) }
 
     void modelUrlsFor().then(modelUrls => w.postMessage({ kind: 'transcribe', pcm, modelUrls }, [pcm.buffer]))
   })

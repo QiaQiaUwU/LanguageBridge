@@ -13,6 +13,12 @@ contextBridge.exposeInMainWorld('lbBall', {
   resize: (w, h) => ipcRenderer.send('ball:resize', w, h),
   /** 长按：打开对话窗口 */
   openChat: () => ipcRenderer.send('ball:open-chat'),
+  /** 拖动球：开始 / 移动 / 松手（位置由主进程按光标算，避免高 DPI 下坐标换算出错） */
+  dragStart: () => ipcRenderer.send('ball:drag-start'),
+  dragMove: () => ipcRenderer.send('ball:drag-move'),
+  dragEnd: () => ipcRenderer.send('ball:drag-end'),
+  /** 右键菜单（打开 / 隐藏球 / 退出） */
+  menu: () => ipcRenderer.send('ball:menu'),
   /** 播放控制转发给主窗口的页面 */
   media: action => ipcRenderer.send('ball:media', action),
   /** 待复习词数变化 */

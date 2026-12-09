@@ -78,6 +78,8 @@ export interface ModelSource {
  */
 export const MODEL_SOURCES = [
   'https://huggingface.co/Xenova/wav2vec2-base-960h/resolve/main/onnx/model_quantized.onnx',
+  // 国内 huggingface.co 常连不上，走镜像
+  'https://hf-mirror.com/Xenova/wav2vec2-base-960h/resolve/main/onnx/model_quantized.onnx',
   'https://huggingface.co/onnx-community/wav2vec2-base-960h-ONNX/resolve/main/onnx/model_quantized.onnx',
   'https://huggingface.co/Xenova/wav2vec2-base-960h/resolve/main/onnx/model.onnx',
   'https://huggingface.co/facebook/wav2vec2-base-960h/resolve/main/onnx/model.onnx'
@@ -93,7 +95,7 @@ export const DEFAULT_MODEL_URL = MODEL_SOURCES[0]
  */
 async function localModelUrls(): Promise<string[]> {
   try {
-    const res = await fetch('/api/local-models')
+    const res = await fetch('/api/local-models?ensure=1')
     if (!res.ok) return []
     const list = await res.json()
     return Array.isArray(list) ? list.filter(u => typeof u === 'string') : []

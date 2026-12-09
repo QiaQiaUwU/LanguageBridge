@@ -221,9 +221,11 @@ export interface AiTool {
 export interface ToolCallResult {
   text: string
   toolCalls: { name: string; input: any; result: string }[]
+  /** 工具轮数用完了还没给出回答：调用方（Agent）据此自己接着问下一轮，而不是停下来等用户说「继续」 */
+  exhausted?: boolean
 }
 
-const MAX_TOOL_ROUNDS = 3
+const MAX_TOOL_ROUNDS = 12
 
 export async function askAiWithTools(
   prompt: string,
@@ -283,7 +285,7 @@ async function anthropicToolLoop(
     }
     messages.push({ role: 'user', content: resultBlocks })
   }
-  return { text: '（工具调用轮数太多，没能给出最终总结，但上面的操作已经执行了）', toolCalls }
+  return { text: '', toolCalls, exhausted: true }
 }
 
 async function openAiToolLoop(
@@ -327,7 +329,7 @@ async function openAiToolLoop(
       messages.push({ role: 'tool', tool_call_id: c.id, content: result })
     }
   }
-  return { text: '（工具调用轮数太多，没能给出最终总结，但上面的操作已经执行了）', toolCalls }
+  return { text: '', toolCalls, exhausted: true }
 }
 
 async function askAnthropic(prompt: string, system?: string, maxTokens = 4000, timeoutMs = 60_000, heavy = false): Promise<string> {

@@ -104,8 +104,8 @@
             </div>
           </div>
 
-          <div v-if="hasMorphemes" class="detail-block">
-            <h4 class="block-title">词根词缀</h4>
+          <div v-if="hasMorphemes || word.formation || filling" class="detail-block">
+            <h4 class="block-title">词根词缀<span v-if="filling" class="ui-spin sm" title="补全中"></span></h4>
             <div class="morpheme-row">
               <template v-for="(part, key) in morphemeParts" :key="key">
                 <span
@@ -121,6 +121,8 @@
                 </span>
               </template>
             </div>
+            <!-- 构词逻辑：这几个零件怎么拼出现在的意思 -->
+            <p v-if="word.formation" class="block-text formation">{{ word.formation }}</p>
           </div>
 
           <div v-if="word.etymology" class="detail-block">
@@ -131,6 +133,24 @@
           <div v-if="word.memory_tips" class="detail-block highlight">
             <h4 class="block-title">记忆方法</h4>
             <p class="block-text">{{ word.memory_tips }}</p>
+          </div>
+        </div>
+
+        <!-- 笔记：这个词所有的笔记一条一条列出来（AI 讲解、手写、练习笔记、阅读时划线写的） -->
+        <div v-if="activeTab === 'notes'" class="tab-content">
+          <div class="detail-block">
+            <textarea v-model="noteDraft" class="wn-input" rows="3" placeholder="笔记"></textarea>
+            <div class="wn-acts"><button class="dark-btn small" :disabled="!noteDraft.trim() || noteSaving" @click="addNote">保存</button></div>
+          </div>
+          <EmptyState v-if="!shownNotes.length" />
+          <div v-for="n in shownNotes" :key="n.key" class="detail-block wn-item">
+            <div class="wn-meta">
+              <span class="wn-src">{{ n.source }}</span>
+              <span v-if="n.articleTitle" class="wn-art">《{{ n.articleTitle }}》</span>
+              <span class="wn-time">{{ fmtNoteTime(n.at) }}</span>
+              <CloseButton v-if="n.deletable" small title="删除" @click="delNote(n.key)" />
+            </div>
+            <p class="block-text wn-text">{{ n.text }}</p>
           </div>
         </div>
 
@@ -303,7 +323,9 @@
 
 <script setup lang="ts">
 import { realMorphemes } from '@/shared/core/wordFamily'
-import { ref, computed } from 'vue'
+import { ensureMorphology } from '@/shared/core/wordPopup'
+import { ref, computed, watch } from 'vue'
+import { collectWordNotes, addWordNote, removeWordNote } from '@/shared/core/wordNotes'
 import type { WordItem } from '@/shared/types/WordItem'
 import { playWord, playSentence, stopAll } from '@/shared/core/audio'
 import { useWordStore } from '@/shared/stores/wordStore'
@@ -330,8 +352,44 @@ const tabs = [
   { id: 'usage', label: '用法示例' },
   { id: 'relations', label: '词汇关系' },
   { id: 'learning', label: '学习记录' },
+  { id: 'notes', label: '笔记' },
 ]
 const activeTab = ref('basic')
+
+/* ---------- 笔记 ---------- */
+
+/** 阅读助手的文章（划线上写的笔记在里面）；用到时才去加载，不拖慢打开详情 */
+const readerArticles = ref<any[]>([])
+async function loadReaderArticles() {
+  try {
+    const { useReaderStore } = await import('@/apps/reading-assistant/stores/readerStore')
+    const rs: any = useReaderStore()
+    if (!rs.articles?.length && typeof rs.loadArticles === 'function') await rs.loadArticles()
+    readerArticles.value = rs.articles || []
+  } catch { readerArticles.value = [] }
+}
+watch(activeTab, t => { if (t === 'notes') void loadReaderArticles() }, { immediate: true })
+const liveWord = computed(() => wordStore.words.find(w => w.id === props.word.id) || props.word)
+const shownNotes = computed(() => collectWordNotes(liveWord.value, readerArticles.value))
+const noteDraft = ref('')
+const noteSaving = ref(false)
+async function addNote() {
+  if (!noteDraft.value.trim()) return
+  noteSaving.value = true
+  try {
+    await addWordNote(wordStore, props.word.word, { text: noteDraft.value, source: '手写' })
+    noteDraft.value = ''
+  } finally { noteSaving.value = false }
+}
+async function delNote(id: string) {
+  if (!confirm('删除这条笔记？')) return
+  await removeWordNote(wordStore, props.word.id, id)
+}
+function fmtNoteTime(at: string) {
+  if (!at) return ''
+  const d = new Date(at)
+  return Number.isNaN(d.getTime()) ? '' : `${d.getMonth() + 1}月${d.getDate()}日 ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
 
 const editing = ref(false)
 const editDraft = ref<{ phonetic: string; meanings: { chinese: string; partOfSpeech: string; english?: string }[] }>({
@@ -425,6 +483,16 @@ const morphemeParts = computed(() => ({
   root: realMorphemes(props.word)?.root,
   suffix: realMorphemes(props.word)?.suffix
 }))
+/**
+ * 词根词缀或构词逻辑缺着：打开就让 AI 补（只补这一项，同一个词只补一次，补完写回词库）。
+ * 词汇宇宙、词汇中心、单词小窗口用的都是这个组件，所以哪里打开都会补。
+ */
+const filling = ref(false)
+watch(() => props.word.id, async () => {
+  filling.value = true
+  try { await ensureMorphology(props.word) } catch (e) { console.warn('[单词详解] 补全构词失败：', e) } finally { filling.value = false }
+}, { immediate: true })
+
 const hasMorphemes = computed(() =>
   !!(morphemeParts.value.prefix || morphemeParts.value.root || morphemeParts.value.suffix)
 )
@@ -615,6 +683,12 @@ function formatDate(dateStr?: string): string {
   gap: 20px;
 }
 
+.wn-input { width: 100%; box-sizing: border-box; padding: var(--space-xs) var(--space-sm); border: 1px solid var(--c-line); border-radius: var(--radius-md); background: var(--c-surface); color: var(--c-text); resize: vertical; font: inherit; }
+.wn-acts { display: flex; justify-content: flex-end; margin-top: var(--space-xs); }
+.wn-meta { display: flex; align-items: center; gap: var(--space-xs); font-size: var(--text-xs); color: var(--c-text-2); margin-bottom: var(--space-2xs); }
+.wn-src { padding: 1px var(--space-xs); border-radius: var(--radius-sm); background: var(--c-surface-2); color: var(--c-text); }
+.wn-time { margin-left: auto; }
+.wn-text { white-space: pre-wrap; }
 .detail-block {
   background: var(--c-surface-2);
   border-radius: 8px;
@@ -1095,6 +1169,8 @@ function formatDate(dateStr?: string): string {
 }
 
 .morpheme-row { display: flex; gap: 10px; flex-wrap: wrap; }
+.block-text.formation { margin-top: var(--space-xs); }
+.block-title .ui-spin.sm { width: 12px; height: 12px; margin-left: var(--space-xs); vertical-align: -1px; }
 .morpheme-part.clickable { cursor: pointer; }
 .morpheme-part.clickable:hover { background: var(--c-surface-2); }
 .morpheme-part {

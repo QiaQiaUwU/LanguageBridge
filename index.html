@@ -5,8 +5,11 @@
   <link rel="icon" type="image/x-icon" href="/icon.ico" />
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="apple-touch-icon" href="/icon-192.png" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <!-- viewport-fit=cover：横屏时刘海屏两侧不留白边，配合 safe-area 内边距使用 -->
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#3a86ff" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="description" content="LanguageBridge - 英语学习整合平台" />
   <title>LanguageBridge - 英语学习平台</title>
   <style>
@@ -15,10 +18,97 @@
       --secondary-color: #3385ff;
       --success-color: #4caf50;
     }
+    #lb-boot {
+      position: fixed; inset: 0; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; gap: 12px;
+      font: 14px/1.7 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+      color: #5b6570; background: #fff; padding: 24px; text-align: center; z-index: 1;
+    }
+    #lb-boot b { color: #1f2328; font-size: 18px; }
+    #lb-boot pre {
+      max-width: 92vw; max-height: 40vh; overflow: auto; text-align: left;
+      white-space: pre-wrap; word-break: break-all;
+      background: #fff4f0; color: #8a3a22; border: 1px solid #e6b8a8;
+      border-radius: 8px; padding: 10px 12px; font-size: 12px; display: none;
+    }
+    #lb-boot button {
+      border: none; background: #1f2328; color: #fff; border-radius: 8px;
+      padding: 8px 16px; font-size: 14px; display: none;
+    }
   </style>
 </head>
 <body>
   <div id="app"></div>
+
+  <!--
+    启动守卫（故意用 ES5 写、放在模块脚本前面）。
+
+    手机扫码打开一片空白，本质是「主脚本在执行前就失败了」：语法不认识、
+    某个分包 404、或者浏览器太老。这时 Vue 还没起来，main.ts 里的错误提示也还没挂上，
+    页面上什么都没有，用户和开发者都看不到原因。
+    这里先挂一个「正在加载」，并在任何脚本错误时把错误原文显示出来；
+    应用挂载成功后 main.ts 会把它删掉。
+  -->
+  <div id="lb-boot">
+    <b>LanguageBridge</b>
+    <span id="lb-boot-msg">正在加载…</span>
+    <pre id="lb-boot-err"></pre>
+    <button id="lb-boot-retry" onclick="location.reload()">重新加载</button>
+  </div>
+  <script>
+    (function () {
+      var errs = [];
+      function show(text) {
+        var box = document.getElementById('lb-boot');
+        if (!box) return;
+        errs.push(text);
+        document.getElementById('lb-boot-msg').innerHTML =
+          '页面没能启动。常见原因：浏览器版本太旧（微信/QQ 内置浏览器尤其常见，' +
+          '请点右上角「在浏览器中打开」），或者电脑上的服务刚刚重启过。';
+        var pre = document.getElementById('lb-boot-err');
+        pre.style.display = 'block';
+        pre.textContent = errs.join('\n\n') + '\n\n' + navigator.userAgent;
+        document.getElementById('lb-boot-retry').style.display = 'inline-block';
+      }
+      window.__lbBootError = show;
+      window.addEventListener('error', function (e) {
+        if (window.__lbMounted) return;
+        var t = e && e.target;
+        if (t && t !== window && (t.src || t.href)) {
+          show('资源加载失败：' + (t.src || t.href));
+        } else {
+          show((e && e.message) || '未知脚本错误');
+        }
+      }, true);
+      setTimeout(function () {
+        if (!window.__lbMounted && !errs.length) {
+          document.getElementById('lb-boot-msg').textContent =
+            '加载时间比平时长…如果一直停在这里，试试换一个浏览器（Chrome / Edge / Safari）打开。';
+          document.getElementById('lb-boot-retry').style.display = 'inline-block';
+        }
+      }, 12000);
+    })();
+  </script>
+  <script>
+    /*
+     * 手机用局域网地址（http://192.168.x.x）打开时不是「安全上下文」，浏览器不提供 WebGPU，
+     * 连 GPUShaderStage 这些常量表都没有。词汇宇宙用的 three / 3d-force-graph 在模块加载时
+     * 就去读 GPUShaderStage.VERTEX，于是整页启动不了：
+     *   Uncaught TypeError: Cannot read properties of undefined (reading 'VERTEX')
+     * 这里只把常量表补上（数值是 WebGPU 标准里定死的）。navigator.gpu 仍然没有，
+     * 库会照常退回 WebGL，不会误以为能用 WebGPU。
+     */
+    (function (g) {
+      var fill = function (name, table) { if (typeof g[name] === 'undefined') g[name] = table }
+      fill('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 })
+      fill('GPUBufferUsage', { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256, QUERY_RESOLVE: 512 })
+      fill('GPUTextureUsage', { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 })
+      fill('GPUMapMode', { READ: 1, WRITE: 2 })
+      fill('GPUColorWrite', { RED: 1, GREEN: 2, BLUE: 4, ALPHA: 8, ALL: 15 })
+    })(window)
+  </script>
   <script type="module" src="/src/main.ts"></script>
+  <!-- 不支持 ES 模块的浏览器（很老的安卓 WebView）连 main.ts 都不会执行 -->
+  <script nomodule>window.__lbBootError && window.__lbBootError('这个浏览器不支持现代 JavaScript（ES Module），请换用新版 Chrome / Edge / Safari。');</script>
 </body>
 </html>

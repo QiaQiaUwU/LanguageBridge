@@ -1,7 +1,7 @@
 <template>
   <div class="listening-materials">
     <div v-if="!supported" class="unsupported">
-      当前浏览器不支持文件夹访问（需要 Chrome / Edge），无法使用本地听力材料扫描功能。
+      当前浏览器不支持文件夹访问
     </div>
 
     <template v-else>

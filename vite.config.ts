@@ -66,7 +66,15 @@ export default defineConfig({
     host: true, // 监听 0.0.0.0，允许局域网内其它设备（手机/平板）访问
   },
 
-  base: './',
+  /**
+   * 必须是绝对路径 '/'。
+   *
+   * 原来是 './'：页面在 /dictation/article/12 这种两级路由上刷新时，
+   * index.html 里的 ./assets/xxx.js 会被解析成 /dictation/article/assets/xxx.js，
+   * 服务端找不到返回 404，整页空白。手机上从书签、分享链接、刷新进来都会中招。
+   * 桌面版也是通过 http://127.0.0.1 加载，不需要相对路径。
+   */
+  base: '/',
 
   plugins: [
     vue(),
@@ -84,7 +92,16 @@ export default defineConfig({
   },
 
   build: {
-    target: 'es2020',
+    /**
+     * 目标浏览器放低到 2020 年前后的手机。
+     *
+     * es2020 会原样保留 class 私有字段、static 块、逻辑赋值（||= ??=）这类语法，
+     * 旧一点的 iOS Safari / 安卓 WebView / 微信内置浏览器解析到就整包报语法错，
+     * 连 Vue 都起不来 —— 这正是「手机扫码一片空白」的典型成因。
+     * 下面这组目标会让 esbuild 把这些语法降级掉；运行时 API 缺失另由 main.ts 兜底提示。
+     */
+    target: ['es2019', 'chrome79', 'safari13', 'firefox78', 'edge88'],
+    cssTarget: ['chrome79', 'safari13'],
     emptyOutDir: true,
     sourcemap: false,
 

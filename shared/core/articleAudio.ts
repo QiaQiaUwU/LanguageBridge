@@ -1,5 +1,9 @@
 /**
- * 文章音频：存在后端的 data/media/ 里，跟文章数据放在一起。
+ * 文章音频：存在后端的 resources/media/ 里，跟文章数据放在一起。
+ *
+ * 规矩只有一条：**所有**关联音频的入口都走 ReadingAssistant 的 storeArticleAudio，
+ * 它调这里的 uploadArticleAudio。文章上有 audioUrl = 文件已经在项目里，原文件可以删；
+ * 没有 audioUrl = 还没存上（界面会写「仅存在本浏览器」），原文件不能删。
  *
  * 为什么不是文件句柄、也不是 IndexedDB：
  *
@@ -36,7 +40,9 @@ export async function uploadArticleAudio(blob: Blob, fileName: string): Promise<
     })
     if (!res.ok) return null
     const j = await res.json()
-    return typeof j?.url === 'string' ? j.url : null
+    // 后端落盘的字节数要和交过去的一样多：差一点都当没存上，不把地址记到文章上
+    if (typeof j?.url !== 'string' || j.size !== blob.size) return null
+    return j.url
   } catch {
     // 后端没起来（纯静态方式打开的时候）——调用方会退回 IndexedDB
     return null

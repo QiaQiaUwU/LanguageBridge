@@ -262,12 +262,22 @@ const headText = computed(() => {
 .tc-title { flex: 1; text-align: left; }
 .tc-fold { color: var(--c-text-2); font-size: var(--icon); }
 .tc-spin {
-  width: 12px; height: 12px; flex-shrink: 0;
-  border: 2px solid var(--c-line);
-  border-top-color: var(--c-accent);
-  border-radius: 50%;
+  /*
+   * 用遮罩画圈，不用 border：border 画的圈在按钮、flex、行内文字里会被挤变形，
+   * 底圈颜色又太淡，转起来只看见一道弧在甩，像一根长线戳出来。
+   * 现在是一个固定大小的方块，颜色由遮罩裁成「淡底圈 + 一段弧」，怎么放都是正圆。
+   */
+  display: inline-block; flex: none; box-sizing: border-box;
+  width: 12px; height: 12px; min-width: 12px; max-width: 12px; min-height: 12px; max-height: 12px;
+  padding: 0; margin: 0; border: 0; border-radius: 0;
+  font-size: 0; line-height: 0; vertical-align: -2px;
+  background: var(--c-accent, #5a7896);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='9' fill='none' stroke='%23000' stroke-opacity='.22' stroke-width='3'/%3E%3Cpath d='M12 3a9 9 0 0 1 9 9' fill='none' stroke='%23000' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E") center / 100% 100% no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='9' fill='none' stroke='%23000' stroke-opacity='.22' stroke-width='3'/%3E%3Cpath d='M12 3a9 9 0 0 1 9 9' fill='none' stroke='%23000' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E") center / 100% 100% no-repeat;
+  transform-origin: 50% 50%;
   animation: tcspin .8s linear infinite;
 }
+
 .tc-check { width: 12px; flex-shrink: 0; color: var(--c-success); }
 @keyframes tcspin { to { transform: rotate(360deg); } }
 

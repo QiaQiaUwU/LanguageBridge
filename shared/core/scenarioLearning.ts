@@ -21,7 +21,7 @@ export interface ScenarioMaterial {
   createdAt: string
 }
 
-function extractJson(text: string): any | null {
+export function extractJson(text: string): any | null {
   const cleaned = text.replace(/```json/gi, '').replace(/```/g, '').trim()
   try {
     return JSON.parse(cleaned)

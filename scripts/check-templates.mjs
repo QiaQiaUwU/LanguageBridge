@@ -74,6 +74,27 @@ function checkTemplate(file, tpl) {
       continue
     }
 
+    // 同一个标签上重复的属性（两个 :class、两个 @click）：vite 编译直接报 Duplicate attribute
+    {
+      const names = []
+      const attrRe = /([:@#]?[\w.:@#\[\]-]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+))?/g
+      const bare = attrs.replace(/\/$/, '')
+      let am
+      while ((am = attrRe.exec(bare))) {
+        let n = am[1]
+        if (n.startsWith(':')) n = 'v-bind:' + n.slice(1)
+        // 事件带不同修饰符（@keydown.enter / @keydown.esc）是允许的，按完整名字比
+        else if (n.startsWith('@')) n = 'v-on:' + n.slice(1)
+        names.push(n)
+      }
+      const seen = new Set()
+      for (const n of names) {
+        if (n === 'v-bind' || n === 'v-on') continue
+        if (seen.has(n)) problems.push(`第 ${ln} 行：<${tag}> 上的 ${n.replace(/^v-bind:/, ':').replace(/^v-on:/, '@')} 重复了`)
+        seen.add(n)
+      }
+    }
+
     const hasIf = /\sv-if[=\s>]/.test(' ' + attrs + ' ')
     const hasElseIf = /\sv-else-if[=\s>]/.test(' ' + attrs + ' ')
     const hasElse = /\sv-else(?![-\w])/.test(' ' + attrs + ' ')

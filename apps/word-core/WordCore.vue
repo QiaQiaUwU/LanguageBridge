@@ -100,7 +100,7 @@
         <button
           class="chip-act toggle"
           :class="{ on: dimManage }"
-          :title="dimManage ? '完成整理' : '整理分类（也可以长按某个分类）'"
+          :title="dimManage ? '完成整理' : '整理分类'"
           @click="dimManage = !dimManage"
         ><i :class="dimManage ? 'ri-check-line' : 'ri-pencil-line'"></i></button>
         <button v-if="dimManage" class="chip-act" title="新建分类" :disabled="tidying" @click="addDimValue">
@@ -173,7 +173,7 @@
     </div>
 
     <div v-if="enrichProgress" class="enrich-banner">
-      正在自动补全词条（释义库 / 词典API）：{{ enrichProgress.done }} / {{ enrichProgress.total }}
+      补全词条 {{ enrichProgress.done }} / {{ enrichProgress.total }}
       <span class="enrich-word">{{ enrichProgress.current }}</span>
     </div>
 

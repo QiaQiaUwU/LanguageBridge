@@ -3,46 +3,56 @@
     <div class="reader-wrap">
 
     <div v-if="article" class="article-view">
-      <BackLink label="文章列表" @back="readerStore.selectArticle(null)" />
+      <!-- 中英拨杆放顶栏右边（2026-12-02），和悬浮球上的是同一个开关（shared/core/readingLang） -->
+      <Teleport v-if="pageActive && tocReady" to="#atb-end">
+        <LangToggle />
+      </Teleport>
+      <!-- 返回放进顶栏（App.vue 的 #atb-start），正文里不再占一行 -->
+      <Teleport v-if="pageActive && tocReady" to="#atb-start">
+        <BackLink title="文章列表" @back="readerStore.selectArticle(null)" />
+      </Teleport>
 
-      <div v-if="article.chapters?.length" class="chapter-toc" :class="{ folded: tocFolded }">
-        <FoldToggle v-model:folded="tocFolded" class="toc-fold" side="right" :label="`目录 ${article.chapters.length}`" />
-        <div v-if="!tocFolded" class="toc-scroll">
-          <button
-            v-for="ch in article.chapters"
+      <!-- 目录不再浮在正文上：送进导航栏，和索引共用那一栏 -->
+      <Teleport v-if="pageActive && tocReady && article.chapters?.length && !currentBook" to="#nav-toc-slot">
+      <div class="chapter-toc">
+        <button class="bs-back" title="索引" @click="navToc.show = false">
+          <i class="ri-arrow-left-s-line"></i><span class="bs-title">{{ article.title }}</span>
+        </button>
+        <div class="toc-scroll">
+          <!-- 带层级的是大纲：按层缩进，有下级的能收起 -->
+          <div
+            v-for="ch in outlineRows"
+            v-show="!ch.hidden"
             :key="ch.sentenceIndex"
             class="toc-row"
-            :class="{ on: activeChapter === ch.sentenceIndex }"
+            :class="{ on: activeChapter === ch.sentenceIndex, 'ol-deep': ch.lv > 1 }"
+            :style="{ '--ol': ch.lv - 1 }"
             :title="ch.title"
-            @click="jumpToChapter(ch.sentenceIndex)"
+            role="button"
+            @click="onOutlineClick(ch)"
           >
+            <button v-if="ch.hasKids" class="ol-fold" :class="{ open: !ch.folded }" :title="ch.folded ? '展开' : '收起'" @click.stop="toggleOutlineFold(article.id, ch.sentenceIndex)"><i class="ri-arrow-right-s-line"></i></button>
             <span class="toc-text">{{ ch.title }}</span>
             <span v-if="article.lastChapter === ch.sentenceIndex" class="toc-mark" title="上次读到这里">🔖</span>
-          </button>
+          </div>
 
           <button class="toc-add" title="添加章节" @click="showAppendPicker = true">＋</button>
         </div>
       </div>
+      </Teleport>
 
       <!-- 书的章节列表：照 TypeWords book/[id].vue 的两栏布局，
            左列 w-80(20rem) 常驻可滚，右列正文。不是浮层目录。 -->
       <!-- 章节列表照 ArticleList.vue：顶部搜索框，每条是「序号. 标题」+ 副标题，
            右侧一个操作位。它是页内的一栏，本来就不需要折叠；我们这里做成浮层，
            所以补一个折叠钮。 -->
-      <aside
-        v-if="currentBook && bookChapters.length > 1"
-        class="book-side"
-        :class="{ folded: bookSideFolded }"
-        :style="bookSideFolded ? undefined : { width: bookSideWidth + 'px' }"
-      >
-        <!-- 右边缘拖动改宽度：章节标题长的时候把框往右拖 -->
-        <div v-if="!bookSideFolded" class="bs-resizer" @pointerdown="startBookResize"></div>
-        <div class="bs-head">
-          <span v-if="!bookSideFolded" class="bs-title">{{ currentBook?.title }}</span>
-          <FoldToggle v-model:folded="bookSideFolded" class="bs-fold" :label="`目录 ${bookChapters.length}`" />
-        </div>
+      <Teleport v-if="pageActive && tocReady && currentBook && bookChapters.length > 1" to="#nav-toc-slot">
+      <aside class="book-side">
+        <button class="bs-back" title="索引" @click="navToc.show = false">
+          <i class="ri-arrow-left-s-line"></i><span class="bs-title">{{ currentBook?.title }}</span>
+        </button>
 
-        <template v-if="!bookSideFolded">
+        <div class="bs-body">
           <div class="bs-search">
             <SearchBox v-model="chapterSearch" />
           </div>
@@ -54,11 +64,61 @@
             :class="{ editing: chManage.editing.value }"
           >
             <div
-              v-for="(c, i) in shownChapters"
+              v-for="(c, i) in sideRows"
+              v-show="(!c.volHidden && ((!c.hidden && (!c.kindHidden || c.kindStart)) || c.setStart) || c.volStart) && (!c.pathHidden || c.pathHeads.some(h => !h.hidden))"
               :key="c.id"
               class="bs-slot ui-manage-item"
+              :class="{ 'in-set': !!c.set }"
               v-bind="chManage.itemAttrs(i)"
             >
+              <!-- 上级标题（Part1 › 必考题…）：从带标题层级的 Word 拆出来的书才有，一层层缩进、能收起 -->
+              <button
+                v-for="h in c.pathHeads"
+                v-show="!h.hidden"
+                :key="h.key"
+                class="bs-set bs-path"
+                :class="{ open: h.open, on: currentPathKeys.has(h.key) }"
+                :style="{ '--pd': h.depth }"
+                data-no-drag
+                @click.stop="togglePath(h.key)"
+              >
+                <i class="ri-arrow-right-s-line"></i>
+                <span class="bs-name">{{ h.title }}</span>
+              </button>
+              <!-- 一级：哪一册（剑雅20、剑雅19…）。合集书里才有 -->
+              <button
+                v-if="c.volStart"
+                class="bs-set bs-vol"
+                :class="{ open: !c.volHidden, on: c.vol === currentVol }"
+                data-no-drag
+                @click.stop="toggleVol(c.vol)"
+              >
+                <i class="ri-arrow-right-s-line"></i>
+                <span class="bs-name">{{ c.vol }}</span>
+              </button>
+              <!-- 二级：套题（Test 1、Test 2…）。点开才列出它的模块 -->
+              <button
+                v-if="c.setStart && !c.volHidden"
+                class="bs-set"
+                :class="{ 'in-vol': !!c.vol, open: !c.hidden, on: c.set === currentSet?.name }"
+                data-no-drag
+                @click.stop="toggleSet(c.set)"
+              >
+                <i class="ri-arrow-right-s-line"></i>
+                <span class="bs-name">{{ c.vol ? c.setShort : c.set }}</span>
+              </button>
+              <!-- 三级：这一套里的听力 / 阅读 / 写作 / 口语。点开才列出 Passage 1、Section 2… -->
+              <button
+                v-if="c.kindStart && !c.volHidden && !c.hidden"
+                class="bs-set bs-kind"
+                :class="{ 'in-vol': !!c.vol, open: !c.kindHidden, on: c.kindKey === currentKindKey }"
+                data-no-drag
+                @click.stop="toggleKind(c.kindKey)"
+              >
+                <i class="ri-arrow-right-s-line"></i>
+                <i class="bs-kind-icon" :class="KIND_ICON[c.kind]"></i>
+                <span class="bs-name">{{ c.kindName }}</span>
+              </button>
 
               <input
                 v-if="renamingChapter === c.idx"
@@ -71,17 +131,28 @@
               />
               <div
                 v-else
+                v-show="!c.hidden && !c.kindHidden && !c.volHidden && !c.pathHidden"
                 class="bs-item"
-                :class="{ on: c.idx === bookIndex }"
+                :style="c.pathDepth ? { '--pd': c.pathDepth } : undefined"
+                :class="{ on: c.idx === bookIndex, 'in-vol-item': !!c.vol, 'in-path': !!c.pathDepth, tree: c.tree }"
+                :title="c.title"
                 role="button"
                 @click="chManage.guardClick(() => gotoBookChapter(c.idx))"
               >
-                <span class="bs-no">{{ c.idx + 1 }}.</span>
+                <button
+                  v-if="c.tree"
+                  class="ol-fold"
+                  :class="{ open: c.open, blank: !c.hasOutline }"
+                  :title="c.open ? '收起' : '展开'"
+                  data-no-drag
+                  @click.stop="c.hasOutline && toggleChapterOpen(c.id)"
+                ><i class="ri-arrow-right-s-line"></i></button>
+                <span v-else class="bs-no"><template v-if="!c.set">{{ c.idx + 1 }}.</template></span>
                 <span v-if="playingChapterIdx === c.idx" class="bs-speaker" title="正在播放">
                   <i class="ri-volume-up-line"></i>
                 </span>
-                <span class="bs-name">{{ c.title }}</span>
-                <span class="bs-cnt">{{ c.sentences.length }}</span>
+                <span class="bs-name">{{ c.set ? c.kindShort : c.title }}</span>
+                <span v-if="!c.set && !c.tree" class="bs-cnt" title="句数">{{ c.sentences.length }}</span>
                 <span class="bs-ops" data-no-drag>
                   <template v-if="chManage.editing.value">
                     <button
@@ -100,6 +171,34 @@
                     @update:model-value="toggleChapterFlag(c.idx, 'starred')"
                   />
                 </span>
+              </div>
+
+              <!-- 这一章的大纲：分层的书里每一章都能展开；别的书只在当前章下面列。点了跳过去 -->
+              <div
+                v-if="c.outline.length && !c.hidden && !c.volHidden && !c.pathHidden"
+                class="bs-outline"
+                :class="{ tree: c.tree }"
+                data-no-drag
+              >
+                <div
+                  v-for="o in c.outline"
+                  v-show="!o.hidden"
+                  :key="o.sentenceIndex"
+                  class="ol-row"
+                  :class="{ on: c.idx === bookIndex && activeChapter === o.sentenceIndex }"
+                  :style="{ '--ol': c.pathDepth + o.lv }"
+                  :title="o.title"
+                  role="button"
+                  @click="onTreeOutlineClick(c.idx, o)"
+                >
+                  <button
+                    class="ol-fold"
+                    :class="{ open: !o.folded, blank: !o.hasKids }"
+                    :title="o.folded ? '展开' : '收起'"
+                    @click.stop="o.hasKids && toggleOutlineFold(c.id, o.sentenceIndex)"
+                  ><i class="ri-arrow-right-s-line"></i></button>
+                  <span class="ol-text">{{ o.title }}</span>
+                </div>
               </div>
 
               <button
@@ -121,8 +220,9 @@
               </label>
             </div>
           </div>
-        </template>
+        </div>
       </aside>
+      </Teleport>
 
       <!-- 配对结果确认：猜错了可以改，也可以整条不要 -->
       <div v-if="showPairConfirm" class="picker-mask" @click.self="showPairConfirm = false">
@@ -172,17 +272,57 @@
         </div>
       </div>
 
-      <div v-if="currentBook && bookChapters.length > 1" class="book-nav">
-        <button class="ghost-btn small" :disabled="bookIndex <= 0" @click="gotoBookChapter(bookIndex - 1)">‹ 上一章</button>
+      <!-- 换套题 / 换章放进顶栏（App.vue 的 #atb-nav），和返回同一行；顶栏的标题这时让位，不重复 -->
+      <Teleport v-if="pageActive && tocReady && (currentSet || (currentBook && bookChapters.length > 1))" to="#atb-nav">
+      <!-- 套题书：一级换套题，二级换模块；普通的书还是上一章 / 下一章 -->
+      <div v-if="currentSet" class="set-nav">
+        <button class="ui-icon-btn" :disabled="setIndex <= 0" title="上一套" @click="gotoSet(setIndex - 1)"><i class="ri-arrow-left-s-line"></i></button>
+        <select class="set-sel" :value="setIndex" @change="gotoSet(Number(($event.target as HTMLSelectElement).value))">
+          <option v-for="(st, i) in examSets" :key="st.name + i" :value="i">{{ st.name }}</option>
+        </select>
+        <button class="ui-icon-btn" :disabled="setIndex >= examSets.length - 1" title="下一套" @click="gotoSet(setIndex + 1)"><i class="ri-arrow-right-s-line"></i></button>
+        <div class="set-mods">
+          <div v-for="k in currentSet.kinds" :key="k.kind" class="set-kind">
+            <button
+              v-if="k.items.length === 1 && !k.items[0].no"
+              class="set-mod named"
+              :class="{ on: k.items[0].idx === bookIndex }"
+              :title="k.items[0].title"
+              @click="gotoBookChapter(k.items[0].idx)"
+            ><i :class="KIND_ICON[k.kind]"></i>{{ k.name }}</button>
+            <template v-else>
+              <span class="set-kind-name"><i :class="KIND_ICON[k.kind]"></i>{{ k.name }}</span>
+              <button
+                v-for="m in k.items"
+                :key="m.idx"
+                class="set-mod"
+                :class="{ on: m.idx === bookIndex }"
+                :title="m.title"
+                @click="gotoBookChapter(m.idx)"
+              >{{ m.label || m.no }}</button>
+            </template>
+          </div>
+        </div>
+        <!-- 听力的题目 / 原文放顶栏：跟读、听写这些模式里原来的切换不显示，切不回题目 -->
+        <div v-if="isListeningExam" class="seg set-view">
+          <button class="seg-btn" :class="{ on: listenView === 'q' }" @click="showListenView('q')">题目</button>
+          <button class="seg-btn" :class="{ on: listenView === 't' }" @click="showListenView('t')">原文</button>
+          <button class="seg-btn" :class="{ on: listenView === 'both' }" :disabled="!hasScript" :title="hasScript ? '对照' : '缺原文'" @click="showListenView('both')">对照</button>
+        </div>
+      </div>
+
+      <div v-else-if="currentBook && bookChapters.length > 1" class="book-nav">
+        <button class="ui-icon-btn" :disabled="bookIndex <= 0" title="上一章" @click="gotoBookChapter(bookIndex - 1)"><i class="ri-arrow-left-s-line"></i></button>
         <select class="book-sel" :value="bookIndex" @change="gotoBookChapter(Number(($event.target as HTMLSelectElement).value))">
           <option v-for="(c, i) in bookChapters" :key="c.id" :value="i">
             第 {{ i + 1 }} 章 · {{ c.title }}
           </option>
         </select>
 
-        <button class="ghost-btn small" :disabled="bookIndex >= bookChapters.length - 1" @click="gotoBookChapter(bookIndex + 1)">下一章 ›</button>
-        <span class="book-pos">{{ bookIndex + 1 }} / {{ bookChapters.length }}</span>
+        <button class="ui-icon-btn" :disabled="bookIndex >= bookChapters.length - 1" title="下一章" @click="gotoBookChapter(bookIndex + 1)"><i class="ri-arrow-right-s-line"></i></button>
+        <span class="book-pos" title="第几章 / 共几章">{{ bookIndex + 1 }} / {{ bookChapters.length }}</span>
       </div>
+      </Teleport>
 
       <div class="title-row">
         <input
@@ -197,41 +337,104 @@
         <BookmarkToggle :model-value="!!article.bookmarked" @update:model-value="toggleBookmark(article)" />
         <DoneToggle :model-value="!!article.completed" @update:model-value="toggleCompleted(article)" />
       </div>
-      <p class="meta">共 {{ article.sentences.length }} 句 · {{ englishWordCount }} 词</p>
+      <p v-if="article.sentences.length" class="meta">共 {{ article.sentences.length }} 句 · {{ englishWordCount }} 词</p>
 
       <div class="toolbar">
-        <div class="seg">
+        <!-- 听力：题目和原文分开看 -->
+        <div v-if="isListeningExam && !viewInTopBar" class="seg">
+          <button class="seg-btn" :class="{ on: listenView === 'q' }" @click="showListenView('q')">题目</button>
+          <button class="seg-btn" :class="{ on: listenView === 't' }" @click="showListenView('t')">原文</button>
+          <button class="seg-btn" :class="{ on: listenView === 'both' }" :disabled="!hasScript" :title="hasScript ? '对照' : '缺原文'" @click="showListenView('both')">对照</button>
+        </div>
+        <div v-if="(!isListeningExam || listenView !== 'q') && !writingSolo" class="seg">
           <button v-for="l in layouts" :key="l.value" class="seg-btn" :class="{ on: layout === l.value }" @click="layout = l.value">{{ l.label }}</button>
         </div>
-        <!-- 三档拨杆：中间=中英都显示，拨左=遮中文，拨右=遮英文。
-             像双掷开关，点一下换一档，转一圈回到中间。 -->
-        <button class="lang-toggle" :class="'pos-' + langPos" :title="langTitle" @click="cycleLang">
-          <span class="lt-side" :class="{ dim: !showChinese }">中</span>
-          <span class="lt-track"><span class="lt-knob"></span></span>
-          <span class="lt-side" :class="{ dim: !showEnglish }">英</span>
+        <!-- 答案全部收起 / 展开：只看题目练。每道题自己的箭头在小标题旁边 -->
+        <button v-if="foldBodies.size && viewSubMode === 'read'" class="ui-icon-btn" :class="{ on: allFolded }" :title="allFolded ? '展开答案' : '收起答案'" @click="toggleFoldAll">
+          <i :class="allFolded ? 'ri-expand-up-down-line' : 'ri-contract-up-down-line'"></i>
         </button>
         <!-- 「复述练习」按钮去掉了：跟读模式里把英文关掉就是复述，
              不该是两个并列的模式。 -->
-        <button class="ghost-btn" :class="{ on: viewSubMode === 'shadow' }" title="跟读" @click="viewSubMode = viewSubMode === 'shadow' ? 'read' : 'shadow'">跟读</button>
-        <button class="ghost-btn" title="逐句听写" @click="$router.push(`/dictation/article/${article.id}`)">听写</button>
+        <!-- 看题目时用不到跟读、听写、导音频（只有题目、没有原文的也一样），收起来 -->
+        <template v-if="!onQuestionsView && !writingSolo">
+        <button class="ghost-btn" :class="{ on: viewSubMode === 'shadow' }" title="精听" @click="viewSubMode = viewSubMode === 'shadow' ? 'read' : 'shadow'">精听</button>
+        <!-- 听写要听原声：有音频的文章才有。造句练习谁都能做（作文、词伙这种不会配音频） -->
+        <button v-if="article.audioUrl || article.audioFileName" class="ghost-btn" title="逐句听写" @click="$router.push(`/dictation/article/${article.id}`)">听写</button>
+        <button class="ghost-btn" title="造句练习" @click="$router.push(`/practice/article/${article.id}`)">造句</button>
         <!-- 导入音频/视频的入口原来只在右下角 AI 面板的动作列表里，找不到。放到顶栏。 -->
         <button class="ghost-btn" :class="{ on: viewSubMode === 'audioAlign' }" @click="viewSubMode = viewSubMode === 'audioAlign' ? 'read' : 'audioAlign'">音频 / 视频</button>
+        </template>
+      </div>
+
+      <!--
+        听力题目页的录音条：做题要边听边写，录音得在题目页上就能放。
+        整段连续播放（不按句停），进度可拖，倍速可调；没导音频时给入口。
+        吸顶，往下翻题目也一直在。
+      -->
+      <div v-if="isListeningExam && listenView !== 't'" class="exam-audio">
+        <template v-if="audioObjectUrl">
+          <button class="ea-play" :title="examPlaying ? '暂停' : '播放录音'" @click="toggleExamAudio">
+            <PlayIcon :playing="examPlaying" :size="24" />
+          </button>
+          <button class="ea-btn" title="后退 5 秒" @click="nudgeExamAudio(-5)"><i class="ri-replay-5-line"></i></button>
+          <span class="ea-time">{{ fmtClock(audioTime) }}</span>
+          <input
+            class="ea-track"
+            type="range"
+            min="0"
+            :max="audioDuration || 0"
+            step="0.1"
+            :value="audioTime"
+            :style="{ '--p': audioDuration ? (audioTime / audioDuration * 100) + '%' : '0%' }"
+            @input="seekAudio(Number(($event.target as HTMLInputElement).value))"
+          />
+          <span class="ea-time">-{{ fmtClock(Math.max(0, audioDuration - audioTime)) }}</span>
+          <button class="ea-btn" title="前进 5 秒" @click="nudgeExamAudio(5)"><i class="ri-forward-5-line"></i></button>
+          <select class="ea-rate" :value="shadowRate" title="倍速" @change="setExamRate(Number(($event.target as HTMLSelectElement).value))">
+            <option v-for="r in [0.75, 0.9, 1, 1.1, 1.25]" :key="r" :value="r">{{ r }}×</option>
+          </select>
+          <!-- 六级整段音频挂在了这一节上：拆到 A / B / C -->
+          <button v-if="cetSplitHere" class="ghost-btn small" :disabled="!!cetSplitting" title="整段音频拆到 Section A / B / C" @click="splitCetHere">{{ cetSplitting || '拆到 A/B/C' }}</button>
+        </template>
+        <template v-else>
+          <i class="ri-headphone-line ea-none-icon"></i>
+          <span class="ea-none">{{ cetSplitting || '暂无录音' }}</span>
+          <!-- 六级整套听力是一个音频：导进来按原文对轴，拆成 Section A / B / C 各一段 -->
+          <label v-if="isCetListening" class="ghost-btn small" :class="{ disabled: !!cetSplitting }" title="一个音频拆到 Section A / B / C">
+            整套音频
+            <input type="file" accept="audio/*,video/*" hidden :disabled="!!cetSplitting" @change="onCetFullAudio" />
+          </label>
+          <button class="ghost-btn small" @click="listenView = 't'; viewSubMode = 'audioAlign'">导入音频</button>
+        </template>
       </div>
 
       <div v-if="article.needsCleanup" class="cleanup-banner">
-        <span>检测到这篇内容可能是中英文混杂的口播转录稿（如"沉浸式背单词"类材料），语法和断句可能比较混乱，可以去右下角悬浮面板"文章操作"里点"AI整理成清晰文章"。</span>
+        <span>口播转录稿，未整理</span>
       </div>
 
-      <audio
-        v-show="viewSubMode === 'audioAlign' && audioObjectUrl"
-        ref="audioEl"
-        :src="audioObjectUrl"
-        controls
-        class="align-audio-player"
-        @timeupdate="onAudioTimeUpdate"
-        @loadedmetadata="onAudioTimeUpdate"
-        @durationchange="onAudioTimeUpdate"
-      ></audio>
+      <!--
+        音频元素不在这里：它挂在页面最外层（shared/core/persistentAudio），切页面也不会被移除、不会停。
+        对轴模式原来用的是浏览器自带的播放条，现在换成同一个元素的自制控制条。
+      -->
+      <div v-if="viewSubMode === 'audioAlign' && audioObjectUrl" class="exam-audio align-audio-player">
+        <button class="ea-play" :title="examPlaying ? '暂停' : '播放'" @click="toggleExamAudio">
+          <PlayIcon :playing="examPlaying" :size="24" />
+        </button>
+        <button class="ea-btn" title="后退 5 秒" @click="nudgeExamAudio(-5)"><i class="ri-replay-5-line"></i></button>
+        <span class="ea-time">{{ fmtClock(audioTime) }}</span>
+        <input
+          class="ea-track"
+          type="range"
+          min="0"
+          :max="audioDuration || 0"
+          step="0.1"
+          :value="audioTime"
+          :style="{ '--p': audioDuration ? (audioTime / audioDuration * 100) + '%' : '0%' }"
+          @input="seekAudio(Number(($event.target as HTMLInputElement).value))"
+        />
+        <span class="ea-time">-{{ fmtClock(Math.max(0, audioDuration - audioTime)) }}</span>
+        <button class="ea-btn" title="前进 5 秒" @click="nudgeExamAudio(5)"><i class="ri-forward-5-line"></i></button>
+      </div>
 
       <!-- 复述面板已并入跟读模式：关掉英文即为复述 -->
 
@@ -244,17 +447,22 @@
           <!-- 播放键居中，两侧留给次要控件，看起来才像个播放器 -->
           <div class="sb-row">
             <div class="sb-left">
-              <select v-model="loopMode" class="sl-pick" title="循环方式">
-                <option value="none">不循环</option>
-                <option value="sentence">单句循环</option>
-                <option value="article">本篇循环</option>
-                <option value="list" v-if="bookChapters.length > 1">整本循环</option>
-              </select>
+              <!-- 循环方式：同级的几个选项排成一行，名称在 title 里 -->
+              <div class="loop-seg">
+                <button
+                  v-for="m in loopModes"
+                  :key="m.value"
+                  class="loop-btn"
+                  :class="{ on: loopMode === m.value }"
+                  :title="m.label"
+                  @click="loopMode = m.value"
+                ><i :class="m.icon"></i></button>
+              </div>
             </div>
             <div class="sb-play">
               <button class="ui-icon-btn" title="上一句" @click="jumpShadow(playingIdx - 1)"><i class="ri-arrow-left-s-line"></i></button>
-              <button class="dark-btn small play-btn" @click="toggleContinuous">
-                {{ continuousOn ? '⏸' : '▶' }}
+              <button class="dark-btn small play-btn" :title="continuousOn ? '暂停' : '播放'" @click="toggleContinuous">
+                <PlayIcon :playing="continuousOn" :size="18" />
               </button>
               <button class="ui-icon-btn" title="下一句" @click="jumpShadow(playingIdx + 1)"><i class="ri-arrow-right-s-line"></i></button>
             </div>
@@ -330,7 +538,7 @@
           v-for="(s, i) in article.sentences"
           :key="i"
           :class="{ playing: playingIdx === i }"
-          @click="jumpShadow(i)"
+          @click="onShadowRowClick(i)"
           :ref="el => setShadowRowRef(el, i)"
         >
           <!-- 跟读模式原来只渲染英文，中英拨杆当然没反应——没有中文可显示 -->
@@ -361,7 +569,7 @@
               class="mic-btn"
               :class="{ on: recordingIdx === i }"
               :style="recordingIdx === i ? { '--lv': micLevel } : undefined"
-              :title="recordingIdx === i ? '停止（再点一次结束）' : (hasRec[i] ? '重录这一句（会覆盖旧的）' : '录下自己读的')"
+              :title="recordingIdx === i ? '停止' : (hasRec[i] ? '重录' : '录音')"
               @click.stop="toggleRecord(i, s.en)"
             >
               <svg v-if="recordingIdx === i" viewBox="0 0 24 24" width="13" height="13">
@@ -447,14 +655,14 @@
           </div>
         </div>
         <div class="align-audio-row" v-else>
-          <span class="lib-status">已关联「{{ article.audioFileName }}」</span>
+          <span :class="article.audioUrl ? 'lib-status' : 'err-text'">{{ article.audioUrl ? '已存入项目' : '仅存在本浏览器' }}「{{ article.audioFileName }}」</span>
           <button class="ghost-btn small" @click="doPickAudio">换一个</button>
           <button class="ghost-btn small" @click="doClearAudio">取消关联</button>
         </div>
         <!-- 关联还在但读不到：以前这里什么都不显示，
              整个播放器和对轴列表凭空消失，看着像功能坏了 -->
         <div v-if="article.audioFileName && !audioObjectUrl" class="align-audio-row">
-          <span class="err-text">读不到这个文件，可能被移动或删掉了</span>
+          <span class="err-text">读不到这个文件</span>
           <button class="ghost-btn small" @click="doPickAudio">重新选择</button>
         </div>
         <p v-if="alignMessage" class="err-text">{{ alignMessage }}</p>
@@ -502,63 +710,171 @@
         </div>
       </div>
 
-      <div v-else class="exam-wrap" :class="{ on: !!article.exam, writing: article.exam?.type === 'writing' }">
-      <div class="content" :class="`layout-${layout}`" @mouseup="onTextSelected">
-        <h3 v-if="article.exam?.passageTitle" class="exam-passage-title">{{ article.exam.passageTitle }}</h3>
+      <div v-else class="exam-wrap" :class="{ on: !!article.exam, writing: article.exam?.type === 'writing', listening: isListeningExam, 'show-script': listenView === 't', paired: listenView === 'both', solo: writingSolo }">
+      <div class="content" :class="`layout-${layout}`" @mouseup="onTextSelected" @touchend="onTouchSelected">
+        <!-- 写作：范文可以有多篇，一行排开；长按进入编辑 -->
+        <div
+          v-if="article.exam?.type === 'writing' && essayList.length"
+          :ref="essayManage.bindList"
+          class="essay-tabs ui-manage"
+          :class="{ editing: essayManage.editing.value }"
+        >
+          <div v-for="(e, i) in essayList" :key="e.label" class="essay-tab ui-manage-item" v-bind="essayManage.itemAttrs(i)">
+            <button class="chip" :class="{ on: i === essayIndex }" @click="essayManage.guardClick(() => pickEssay(i))">{{ e.label }}</button>
+            <CloseButton v-if="essayManage.editing.value" small class="essay-del" title="删除" data-no-drag @click="dropEssay(i)" />
+          </div>
+          <button v-if="essayManage.editing.value" class="ghost-btn small" data-no-drag @click="essayManage.exit()">完成</button>
+        </div>
+        <template v-else-if="article.exam?.passageTitle">
+          <h3 class="exam-passage-title">{{ article.exam.passageTitle }}</h3>
+          <p v-if="article.exam.passageSub" class="exam-passage-sub">
+            {{ article.exam.passageSub }}<span v-if="showChinese && article.exam.zh?.[article.exam.passageSub]" class="exam-passage-sub-zh">{{ article.exam.zh[article.exam.passageSub] }}</span>
+          </p>
+        </template>
+        <!-- 默写的统计：英文打开、写过的才有 -->
+        <div v-if="showEnglish && recallStats.done" class="recall-bar">
+          <span class="rb-cnt" title="已写 / 可默写"><i class="ri-edit-line"></i>{{ recallStats.done }}/{{ recallStats.total }}</span>
+          <span class="rb-ok" title="对"><i class="ri-check-line"></i>{{ recallStats.ok }}</span>
+          <span v-if="recallStats.close" class="rb-close" title="拼写"><i class="ri-error-warning-line"></i>{{ recallStats.close }}</span>
+          <span v-if="recallStats.wrong" class="rb-wrong" title="错"><i class="ri-close-line"></i>{{ recallStats.wrong }}</span>
+          <button v-if="recallStats.close + recallStats.wrong" class="ghost-btn small" title="错题重做" @click="clearWrongRecall">重做</button>
+          <button class="ghost-btn small" @click="clearAllRecall">清空</button>
+        </div>
+        <!--
+          小标题（从带标题层级的 Word 导进来的）：三种版式都照样显示，不随中英开关隐藏，导航栏大纲点了跳到这里。
+          能默写的句子（词伙这种）：关掉英文就是输入框，打开英文自动批改，见 RecallLine。
+        -->
         <template v-if="layout === 'sentence'">
-          <div class="sentence-row" :id="`sent-${i}`" v-for="(s, i) in article.sentences" :key="i">
-            <div v-if="showEnglish" class="en"><ClickableSentence :text="s.en" :sent-idx="i" :marks="marksForSentence(i)" @token-click="onTokenClick"
-              @token-hover="onTokenHover" /></div>
-            <p v-if="showChinese" class="zh zh-clickable" @click="onZhSentenceClick(i, $event)"><ZhMarked :text="s.zh || '（暂无译文）'" :marks="zhMarksForSentence(i)" /></p>
+          <div
+            class="sentence-row"
+            @click="onListenRowClick($event, i)"
+            :class="[secClass(s), evClass(i), { 'row-playing': rowPlaying(i), 'row-playable': rowPlayable(s), 'row-empty': !showEnglish && !(showChinese && s.zh) && !recallSet.has(i) && !s.head && !s.label, 'row-folded': hiddenRows.has(i) }]"
+            :id="`sent-${i}`"
+            v-for="(s, i) in article.sentences"
+            :key="i"
+          >
+            <div v-if="s.head || s.label" class="sec-title">
+              <!-- 小标题下面的正文（口语的答案）能收起，只看题目练 -->
+              <FoldToggle v-if="foldBodies.has(i)" class="sec-fold" side="down" :folded="foldedHeads.has(i)" @update:folded="toggleFold(i)" />
+              <ClickableSentence v-if="s.head && /[A-Za-z]{2}/.test(s.en)" tag="span" :text="s.en" :sent-idx="i" :marks="marksForSentence(i)" @token-click="onTokenClick" @token-hover="onTokenHover" />
+              <template v-else>{{ s.en || s.zh }}</template>
+              <!-- 范文小标题：限时默写（藏起范文，像考场一样写，交卷后 AI 打分） -->
+              <button v-if="essaySet.has(i)" class="sec-act" title="限时默写" @click.stop="openWriting(i)"><i class="ri-timer-line"></i></button>
+              <p v-if="showChinese && headZh(s)" class="sec-zh">{{ headZh(s) }}</p>
+            </div>
+            <template v-else>
+              <div v-if="showEnglish && s.en" class="en"><button v-if="rowPlayable(s)" class="row-play" :class="{ on: rowPlaying(i) }" :title="rowPlaying(i) ? '暂停' : '从这句放'" @click.stop="playRow(i)"><i :class="rowPlaying(i) ? 'ri-pause-fill' : 'ri-play-fill'"></i></button><QTags v-if="qTagsAt(i).length" :tags="qTagsAt(i)" @pick="pickQTag" /><ClickableSentence :text="s.en" :sent-idx="i" :marks="marksForSentence(i)" @token-click="onTokenClick"
+                @token-hover="onTokenHover" /></div>
+              <p v-if="showChinese && s.zh" class="zh zh-clickable" @click="onZhSentenceClick(i, $event)"><ZhMarked :text="s.zh" :marks="zhMarksForSentence(i)" /></p>
+              <RecallLine
+                v-if="recallSet.has(i) && (!showEnglish || recallDrafts[i])"
+                :answer="s.en"
+                :draft="recallDrafts[i] || ''"
+                :reveal="showEnglish"
+                @update:draft="setRecallDraft(i, $event)"
+              />
+            </template>
           </div>
         </template>
         <template v-else-if="layout === 'split'">
-          <div class="split-row" v-for="(s, i) in article.sentences" :key="i">
-            <div v-if="showEnglish" class="en"><ClickableSentence :text="s.en" :sent-idx="i" :marks="marksForSentence(i)" @token-click="onTokenClick"
-              @token-hover="onTokenHover" /></div>
-            <p v-else class="en-placeholder"></p>
-            <p v-if="showChinese" class="zh zh-clickable" @click="onZhSentenceClick(i, $event)"><ZhMarked :text="s.zh || '（暂无译文）'" :marks="zhMarksForSentence(i)" /></p>
-            <p v-else class="zh-placeholder"></p>
+          <div class="split-row" :class="[secClass(s), evClass(i), { 'row-folded': hiddenRows.has(i), 'row-playing': rowPlaying(i), 'row-playable': rowPlayable(s) }]" :id="`sent-${i}`" v-for="(s, i) in article.sentences" :key="i" @click="onListenRowClick($event, i)">
+            <div v-if="s.head || s.label" class="sec-title">
+              <FoldToggle v-if="foldBodies.has(i)" class="sec-fold" side="down" :folded="foldedHeads.has(i)" @update:folded="toggleFold(i)" />
+              {{ s.en || s.zh }}
+              <button v-if="essaySet.has(i)" class="sec-act" title="限时默写" @click.stop="openWriting(i)"><i class="ri-timer-line"></i></button>
+              <p v-if="showChinese && headZh(s)" class="sec-zh">{{ headZh(s) }}</p>
+            </div>
+            <template v-else>
+              <div v-if="showEnglish" class="en">
+                <button v-if="rowPlayable(s)" class="row-play" :class="{ on: rowPlaying(i) }" :title="rowPlaying(i) ? '暂停' : '从这句放'" @click.stop="playRow(i)"><i :class="rowPlaying(i) ? 'ri-pause-fill' : 'ri-play-fill'"></i></button>
+                <QTags v-if="qTagsAt(i).length" :tags="qTagsAt(i)" @pick="pickQTag" />
+                <ClickableSentence :text="s.en" :sent-idx="i" :marks="marksForSentence(i)" @token-click="onTokenClick" @token-hover="onTokenHover" />
+                <RecallLine v-if="recallSet.has(i) && recallDrafts[i]" :answer="s.en" :draft="recallDrafts[i]" reveal @update:draft="setRecallDraft(i, $event)" />
+              </div>
+              <div v-else-if="recallSet.has(i)" class="en">
+                <RecallLine :answer="s.en" :draft="recallDrafts[i] || ''" :reveal="false" @update:draft="setRecallDraft(i, $event)" />
+              </div>
+              <p v-else class="en-placeholder"></p>
+              <p v-if="showChinese && s.zh" class="zh zh-clickable" @click="onZhSentenceClick(i, $event)"><ZhMarked :text="s.zh" :marks="zhMarksForSentence(i)" /></p>
+              <p v-else class="zh-placeholder"></p>
+            </template>
           </div>
         </template>
         <template v-else>
           <!-- 按自然段排：一段英文、紧跟这段的中文，不再整篇堆成两大块 -->
-          <div v-for="(para, pi) in paragraphs" :key="'p' + pi" class="para-pair">
+          <template v-for="(para, pi) in paragraphs" :key="'p' + pi">
+          <div
+            v-if="para.length === 1 && (article.sentences[para[0]].head || article.sentences[para[0]].label)"
+            class="para-pair"
+            :class="[secClass(article.sentences[para[0]]), { 'row-folded': hiddenRows.has(para[0]) }]"
+            :id="`sent-${para[0]}`"
+          >
+            <div class="sec-title">
+              <FoldToggle v-if="foldBodies.has(para[0])" class="sec-fold" side="down" :folded="foldedHeads.has(para[0])" @update:folded="toggleFold(para[0])" />
+              {{ article.sentences[para[0]].en || article.sentences[para[0]].zh }}
+              <button v-if="essaySet.has(para[0])" class="sec-act" title="限时默写" @click.stop="openWriting(para[0])"><i class="ri-timer-line"></i></button>
+              <p v-if="showChinese && headZh(article.sentences[para[0]])" class="sec-zh">{{ headZh(article.sentences[para[0]]) }}</p>
+            </div>
+          </div>
+          <div v-else class="para-pair" :class="{ 'row-folded': para.every(i => hiddenRows.has(i)) }">
             <div v-if="showEnglish" class="block en">
-              <ClickableSentence
-                v-for="i in para"
-                :key="i"
-                :text="article.sentences[i].en + ' '"
-                :sent-idx="i"
-                :marks="marksForSentence(i)"
-                @token-click="onTokenClick"
-                @token-hover="onTokenHover"
-                tag="span"
-              />
+              <template v-for="i in para" :key="i">
+                <QTags v-if="qTagsAt(i).length" :tags="qTagsAt(i)" @pick="pickQTag" />
+                <ClickableSentence
+                  :class="evClass(i)"
+                  :text="article.sentences[i].en + ' '"
+                  :sent-idx="i"
+                  :marks="marksForSentence(i)"
+                  @token-click="onTokenClick"
+                  @token-hover="onTokenHover"
+                  tag="span"
+                />
+              </template>
             </div>
             <div v-if="showChinese" class="block zh">
               <span v-for="i in para" :key="'bz' + i" class="zh-clickable" @click="onZhSentenceClick(i, $event)"><ZhMarked :text="article.sentences[i].zh" :marks="zhMarksForSentence(i)" /></span>
             </div>
+            <template v-for="i in para" :key="'rc' + i">
+              <RecallLine
+                v-if="recallSet.has(i) && (!showEnglish || recallDrafts[i])"
+                :answer="article.sentences[i].en"
+                :draft="recallDrafts[i] || ''"
+                :reveal="showEnglish"
+                @update:draft="setRecallDraft(i, $event)"
+              />
+            </template>
           </div>
+          </template>
         </template>
       </div>
       <ExamPanel
         v-if="article.exam"
+        ref="examPanelRef"
+        v-model:reveal="examReveal"
         class="exam-side"
         :exam="article.exam"
+        :explaining="examExplaining"
+        :locatable="examLocatable"
         :answers="article.examAnswers || {}"
         :show-zh="showChinese"
         :essay="article.examEssay || ''"
         :translating="examTranslating"
         :ai-ready="aiReady"
+        :tabulating="tabulatingGroup"
+        @tabulate="tabulateExamGroup"
         @update="saveExamAnswers"
         @images="saveExamImages"
         @essay="saveExamEssay"
         @translate="translateExam(true)"
+        @explain="aiExplainExam"
+        @locate="locateQuestion"
+        @mouseup="onExamSelected"
       >
         <template #t="{ text }">
           <ClickableSentence
             tag="span"
+            class="exam-t"
+            :data-exam-text="text"
             :text="text"
             :marks="examMarksFor(text)"
             @token-click="onExamTokenClick"
@@ -568,37 +884,105 @@
       </ExamPanel>
       </div>
 
-      <div v-if="markMenu" class="mark-menu" :style="{ left: markMenu.x + 'px', top: markMenu.y + 'px' }">
-        <div class="mm-row">
-          <!-- 点色块划线；右键把它设成默认色（收藏单词、语法分析这类入口用默认色） -->
-          <span
-            v-for="c in HL_COLORS"
-            :key="c.name"
-            class="color-dot"
-            :class="{ cur: defaultHl === c.name }"
-            :style="{ background: c.hex }"
-            :title="defaultHl === c.name ? c.label + '（当前默认）' : c.label + '　右键设为默认'"
-            @click="confirmMark(c.name)"
-            @contextmenu.prevent="defaultHl = c.name"
-          ></span>
-          <button @click="copySelection">复制</button>
-          <button @click="analyzeSentenceGrammar" :disabled="!aiReady" :title="aiReady ? '' : '未配置 API Key'">语法分析</button>
+      <!--
+        划线卡：荧光一行、画线一行（下面是线型），各管各的，同一段字上可以都有；最下面一行是操作。
+        选中一段、点已有的标记，都是这一张。见 card / cardSetFill / cardSetLine。
+      -->
+      <div v-if="card && (markMenu || editMarkMenu)" class="mark-menu mark-card" :style="{ left: (markMenu || editMarkMenu)?.x + 'px', top: (markMenu || editMarkMenu)?.y + 'px' }" @mousedown.prevent @mouseleave="previewMark = null">
+        <div class="mc-lane" :class="{ off: !card.fill && !card.fillId }">
+          <b>荧光</b>
+          <div class="mc-sws">
+            <button
+              v-for="c in HL_COLORS"
+              :key="c.name"
+              class="mc-sw mc-fill"
+              :class="{ on: cardFill?.color === c.name }"
+              :title="c.label"
+              @mouseenter="previewCard('fill', c.name)"
+              @click="cardSetFill(c.name)"
+              @contextmenu.prevent="defaultHl = c.name"
+            ><i :style="{ background: c.hex }"></i></button>
+          </div>
+          <button class="mc-clr" :class="{ vis: !!card.fillId }" :title="cardFill?.spread ? '去掉这处' : '去掉荧光'" @click="cardClear('fill')"><i class="ri-close-line"></i></button>
+        </div>
+        <div class="mc-lane" :class="{ off: !card.line }">
+          <b>画线</b>
+          <div class="mc-sws">
+            <button
+              v-for="c in HL_COLORS"
+              :key="c.name"
+              class="mc-sw mc-pen"
+              :class="{ on: cardLine?.color === c.name }"
+              :title="c.label"
+              @mouseenter="previewCard('line', c.name, cardStyleNow)"
+              @click="cardSetLine(cardStyleNow, c.name)"
+              @contextmenu.prevent="defaultLineColor = c.name"
+            ><span class="mm-ic mk-line" :class="[`mk-${cardStyleNow}`, `hl-${c.name}`]" :style="lineVars(cardStyleNow, c.name)"></span></button>
+          </div>
+          <button class="mc-clr" :class="{ vis: !!card.lineId }" title="去掉画线" @click="cardClear('line')"><i class="ri-close-line"></i></button>
+        </div>
+        <div class="mc-styles" :class="{ off: !card.line }">
+          <button
+            v-for="st in LINE_STYLES"
+            :key="st.value"
+            :class="{ on: cardStyleNow === st.value }"
+            @mouseenter="previewCard('line', cardLineColorNow, st.value)"
+            @click="cardSetLine(st.value, cardLineColorNow)"
+            @contextmenu.prevent="setDefaultLineStyle(st.value)"
+          ><span class="mm-ic mk-line" :class="[`mk-${st.value}`, `hl-${cardLineColorNow}`]" :style="lineVars(st.value, cardLineColorNow)"></span>{{ st.title }}</button>
+        </div>
+        <div class="mc-acts">
+          <button @click="cardCopy"><i class="ri-file-copy-line"></i>复制</button>
+          <button :disabled="!aiReady" :title="aiReady ? '' : '未配置 API Key'" @click="cardGrammar"><i class="ri-sparkling-2-line"></i>语法分析</button>
+          <button v-if="cardFill?.pattern" @click="ungroupPattern(card.fillId || ''); closeFloatingMenus()"><i class="ri-scissors-cut-line"></i>拆开句型</button>
+          <button v-if="cardFill" class="danger" @click="removeBookKey(card.fillId || ''); closeFloatingMenus()"><i class="ri-delete-bin-6-line"></i>全书去掉</button>
         </div>
       </div>
 
-      <div v-if="editMarkMenu" class="mark-menu" :style="{ left: editMarkMenu.x + 'px', top: editMarkMenu.y + 'px' }">
-        <div class="mm-row">
-          <span
-            v-for="c in HL_COLORS"
-            :key="c.name"
-            class="color-dot"
-            :style="{ background: c.hex }"
-            @click="setMarkColor(editMarkMenu.markId, c.name); editMarkMenu = null"
-          ></span>
-          <button class="mm-danger" @click="deleteMark(editMarkMenu.markId)">删除</button>
+      <!-- 笔记里、题目里划重点：和正文同一张卡 —— 荧光一行、画线一行、线型，最下面清除 -->
+      <div v-if="noteMarkMenu" class="mark-menu mark-card note-mark-menu" :style="{ left: noteMarkMenu.x + 'px', top: noteMarkMenu.y + 'px' }" @mousedown.prevent>
+        <div class="mc-lane">
+          <b>荧光</b>
+          <div class="mc-sws">
+            <button
+              v-for="c in HL_COLORS"
+              :key="c.name"
+              class="mc-sw mc-fill"
+              :class="{ on: !noteMarkStyle && noteMarkColor === c.name }"
+              :title="c.label"
+              @click="applyNoteMark(c.name, '')"
+            ><i :style="{ background: c.hex }"></i></button>
+          </div>
+          <span></span>
+        </div>
+        <div class="mc-lane">
+          <b>画线</b>
+          <div class="mc-sws">
+            <button
+              v-for="c in HL_COLORS"
+              :key="c.name"
+              class="mc-sw mc-pen"
+              :class="{ on: !!noteMarkStyle && noteMarkColor === c.name }"
+              :title="c.label"
+              @click="applyNoteMark(c.name, noteLineStyle)"
+            ><span class="mm-ic mk-line" :class="[`mk-${noteLineStyle}`, `hl-${c.name}`]" :style="lineVars(noteLineStyle, c.name)"></span></button>
+          </div>
+          <span></span>
+        </div>
+        <div class="mc-styles">
+          <button
+            v-for="st in LINE_STYLES"
+            :key="st.value"
+            :class="{ on: noteLineStyle === st.value }"
+            @click="applyNoteMark(noteMarkColor, st.value)"
+          ><span class="mm-ic mk-line" :class="[`mk-${st.value}`, `hl-${noteMarkColor}`]" :style="lineVars(st.value, noteMarkColor)"></span>{{ st.title }}</button>
+        </div>
+        <div class="mc-acts">
+          <button class="danger" @click="clearNoteMark"><i class="ri-eraser-line"></i>清除</button>
         </div>
       </div>
-      <div v-if="markMenu || editMarkMenu" class="menu-mask" @click="closeFloatingMenus"></div>
+
+      <div v-if="markMenu || editMarkMenu || noteMarkMenu" class="menu-mask" @click="closeFloatingMenus"></div>
 
       <div v-if="sectionSplitPrompt" class="save-vocab-overlay" @click.self="sectionSplitPrompt = null">
         <div class="save-vocab-box section-split-box">
@@ -615,12 +999,12 @@
     </div>
 
     <div v-if="article && sidePanelOpen" class="side-panel">
-      <div class="side-panel-body" :style="sidePanelWidth ? { width: sidePanelWidth + 'px', maxWidth: 'none' } : {}">
+      <div class="side-panel-body" data-own-scroll :style="sidePanelWidth ? { width: sidePanelWidth + 'px', maxWidth: 'none' } : {}">
         <div class="side-resizer" title="拖动调整宽度" @mousedown="onSideResizeDown"></div>
         <div class="side-resize-handle" title="拖动调整宽度" @mousedown="onSideResizeDown"></div>
         <div class="side-body-scroll">
           <section class="notes-box">
-            <div v-if="chapterCount > 1" class="notes-pager">
+            <div v-if="chapterCount > 1 && !outlineNotes" class="notes-pager">
               <button class="ui-icon-btn" :disabled="chapterPage <= 0" @click="gotoNotePage(chapterPage - 1)" title="上一页"><i class="ri-arrow-left-s-line"></i></button>
               <!-- 选项要用 notePageTitles：书的章节在 bookChapters 里，
                    而这里原来读的是 article.chapters（旧模型的分章），
@@ -645,28 +1029,54 @@
               data-placeholder="笔记"
               @input="onNotesInput"
               @blur="saveNotes"
+              @paste="onNotesPaste"
+              @mouseup="onNotesSelect"
               @click="onNotesAreaClick"
+              @pointerdown="onNotesHoldStart"
+              @pointermove="onNotesHoldMove"
+              @pointerup="cancelNotesHold"
+              @pointerleave="cancelNotesHold"
             ></div>
 
-            <div class="vocab-target-row">
-              <button class="vocab-target-toggle" @click="showVocabTargetPicker = !showVocabTargetPicker">
-                生词收进：<strong>{{ effectiveVocabBookName }}</strong>{{ vocabTarget && !vocabTarget.autoRoot ? '（手动指定）' : vocabTarget?.viaBook ? '（跟书走，自动）' : '（跟文件夹同名，自动）' }} · 改
+            <!-- 生词收进哪：一个按钮写着现在收进哪，点开往上弹出词书列表 -->
+            <div class="vocab-target">
+              <button class="vt-btn" :class="{ open: showVocabTargetPicker }" title="生词收进" @click="toggleVocabTargetPicker">
+                <i class="ri-book-marked-line"></i>
+                <span class="vt-name">{{ effectiveVocabBookName }}</span>
+                <i class="ri-arrow-up-s-line vt-caret"></i>
               </button>
-            </div>
-            <div v-if="showVocabTargetPicker" class="vocab-target-picker">
-              <select
-                class="s-select"
-                :value="article.vocabBookId || '__auto__'"
-                @change="onVocabTargetSelect(($event.target as HTMLSelectElement).value)"
-              >
-                <option value="__auto__">自动（跟文件夹同名）</option>
-                <option v-for="g in topLevelVocabBooks" :key="g.id" :value="g.id">{{ g.name }}</option>
-                <option value="__new__">新建词书…</option>
-              </select>
-              <template v-if="vocabTargetNewName !== null">
-                <input v-model="vocabTargetNewName" class="s-input" placeholder="新词书名称" @keyup.enter="confirmVocabTargetNew" />
-                <button class="ghost-btn small" @click="confirmVocabTargetNew">确定</button>
-              </template>
+              <div v-if="showVocabTargetPicker" class="vt-mask" @click="showVocabTargetPicker = false"></div>
+              <transition name="vt-pop">
+                <div v-if="showVocabTargetPicker" class="vt-menu">
+                  <div class="vt-list">
+                    <button class="vt-opt" :class="{ on: !article.vocabBookId }" @click="onVocabTargetSelect('__auto__')">
+                      <span class="vt-opt-name">自动</span><i v-if="!article.vocabBookId" class="ri-check-line"></i>
+                    </button>
+                    <button
+                      v-for="g in topLevelVocabBooks"
+                      :key="g.id"
+                      class="vt-opt"
+                      :class="{ on: article.vocabBookId === g.id }"
+                      :title="g.name"
+                      @click="onVocabTargetSelect(g.id)"
+                    >
+                      <span class="vt-opt-name">{{ g.name }}</span><i v-if="article.vocabBookId === g.id" class="ri-check-line"></i>
+                    </button>
+                  </div>
+                  <div class="vt-foot">
+                    <input
+                      v-if="vocabTargetNewName !== null"
+                      ref="vocabNewInput"
+                      v-model="vocabTargetNewName"
+                      class="vt-input"
+                      placeholder="名称"
+                      @keyup.enter="confirmVocabTargetNew"
+                      @keyup.esc="vocabTargetNewName = null"
+                    />
+                    <button v-else class="ui-icon-btn" title="新建词书" @click="startVocabTargetNew">＋</button>
+                  </div>
+                </div>
+              </transition>
             </div>
           </section>
         </div>
@@ -772,11 +1182,8 @@
           :class="{
             sel: selectedIds.has(a.id),
             completed: a.completed,
-            cleaning: cleaningOneId === a.id,
-            aligning: !!taskFor(a.id)
+            busy: cleaningOneId === a.id || !!taskFor(a.id)
           }"
-          :style="cleaningOneId === a.id ? { '--clean-pct': cleanPct }
-            : taskFor(a.id) ? { '--clean-pct': pctOf(taskFor(a.id)!.ratio) } : undefined"
           :draggable="!selectMode"
           @pointerdown="onRowPointerDown(a.id, $event); armDrag(a.id)"
           @pointerup="disarmDrag"
@@ -828,25 +1235,27 @@
             <span class="a-flag" :class="{ ghost: !a.needsCleanup }">{{ a.needsCleanup ? '待整理' : '' }}</span>
             <!-- 只显示属于这一篇的进度：以前用的是全局 aligningId，
                  多篇同时跑时进度会串到别的文章那一行 -->
-            <span v-if="taskFor(a.id)" class="a-meta align-msg">{{ taskFor(a.id)!.detail }}</span>
+            <span v-if="cleaningOneId === a.id || taskFor(a.id)" class="a-meta a-task" :title="taskFor(a.id)?.detail || cleanupProgress">
+              <i class="ui-spin"></i>{{ taskFor(a.id)?.ratio != null ? pctOf(taskFor(a.id)!.ratio) : cleaningOneId === a.id ? cleanPct : '' }}
+            </span>
             <!-- 书的章数已经在标题后面的徽章里了，这里不再重复；
                  它自己没有正文，显示句数恒为 0 更没意义 -->
             <span v-else-if="a.isBook"></span>
             <span v-else class="a-meta">{{ a.sentences.length }} 句</span>
-            <button class="a-export" title="导出这一篇" @click.stop="exportOne(a)">导出</button>
+            <button class="a-export" :title="a.isBook ? '导出整本' : '导出'" @click.stop="exportOne(a)">导出</button>
             <button
               v-if="cleaningOneId === a.id"
               class="a-cleanup stop"
-              title="停止整理（已完成的部分会保留）"
+              title="停止整理"
               @click.stop="stopCleanup"
             >停止</button>
             <button
               v-else
               class="a-cleanup"
-              :disabled="!!cleaningOneId"
-              :title="a.needsCleanup ? 'AI 整理这一篇' : '重新整理这一篇（会重翻全篇）'"
+              :disabled="!!cleaningOneId || cleanState(a).label === '已整理'"
+              :title="cleanState(a).title"
               @click.stop="cleanupOne(a)"
-            >{{ a.needsCleanup ? '整理' : '重新整理' }}</button>
+            >{{ cleanState(a).label }}</button>
             <button
               v-if="(a.chapters?.length || 0) > 1"
               class="a-export"
@@ -916,6 +1325,17 @@
     </div>
 
     <!-- 桌面版里 window.prompt 不可用，改名、新建书都要用这个输入框 -->
+    <div v-if="confirmState" class="append-mask" @click.self="confirmDone(false)">
+      <div class="append-box ask-box" role="alertdialog">
+        <div class="append-title">{{ confirmState.title }}</div>
+        <p v-if="confirmState.detail" class="confirm-detail">{{ confirmState.detail }}</p>
+        <div class="ip-head">
+          <button class="ghost-btn small" @click="confirmDone(false)">取消</button>
+          <button class="dark-btn small danger-btn" @click="confirmDone(true)">{{ confirmState.ok }}</button>
+        </div>
+      </div>
+    </div>
+
     <div v-if="askState" class="append-mask" @click.self="askCancel">
       <div class="append-box ask-box">
         <div class="append-title">{{ askState.title }}</div>
@@ -974,7 +1394,7 @@
           <li v-for="r in recCompareRows" :key="r.idx" class="rc-row">
             <button class="rc-no rc-link" title="回到这一句" @click="gotoSentence(r.idx)">{{ r.idx + 1 }}</button>
             <span class="rc-text">{{ r.text }}</span>
-            <span class="rc-len">{{ r.refLen != null ? r.refLen.toFixed(1) + 's' : '—' }}</span>
+            <span class="rc-len">{{ r.refLen != null ? r.refLen.toFixed(1) + 's' : '' }}</span>
             <span class="rc-len">{{ r.myLen.toFixed(1) }}s</span>
             <span class="rc-verdict" :class="{ off: r.ratio != null && (r.ratio > 1.1 || r.ratio < 0.9) }">{{ r.verdict }}</span>
             <button class="icon-btn" title="原声 → 我的，连着放" @click="playBoth(r.idx)">
@@ -991,19 +1411,46 @@
 </template>
 
 <script setup lang="ts">
+// keep-alive 按名字认组件：切到别的页面时阅读助手不卸载，音频在后台接着播
+defineOptions({ name: 'ReadingAssistant' })
 import { readJson } from '@/shared/core/safeStorage'
-import { ref, computed, onMounted, onBeforeUnmount, defineComponent, h, watch, nextTick } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, onActivated, onDeactivated, defineComponent, h, watch, nextTick, toRef } from 'vue'
 import { useReaderStore } from './stores/readerStore'
+import { persistentAudio } from '@/shared/core/persistentAudio'
+import PlayIcon from '@/src/components/ui/PlayIcon.vue'
 import { vocabTargetOf, ensureVocabTarget, relocateReadingVocab } from './readingVocab'
+import { defaultHl, quickMark, defaultLineColor, defaultLineStyle } from '@/shared/core/highlightPref'
 import ExamPanel from './components/ExamPanel.vue'
-import { looksLikeExam, parseExamPaper, isUnspokenLine, examTexts } from '@/shared/core/examPaper'
+import RecallLine from './components/RecallLine.vue'
+import { looksLikeExam, parseExamPaper, isUnspokenLine, examTexts, EXAM_PARSER_VERSION } from '@/shared/core/examPaper'
+import { stripSiteNoise, titleKey } from '@/shared/core/sitePaste'
+import { tidyImportedArticle, needsTidy, looksLikeHeading } from '@/shared/core/importTidy'
+import { seriesOf, partOrder } from '@/shared/core/examLibrary'
 import { paragraphStartsOf, groupParagraphs } from '@/shared/core/paragraphs'
 import { useWordStore } from '@/shared/stores/wordStore'
 import { playWord, playSentence } from '@/shared/core/audio'
 import { detectBilingual, toEnglishOnlySentences, splitEnglishSentences, isNumberedHeading, isChineseOnly, toChineseOnlySentences, isStructuralLine } from '@/shared/core/textSplit'
 import { askAi, AiError } from '@/shared/core/aiClient'
 import { isAiConfigured } from '@/shared/core/aiSettings'
-import { extractTextFromFile, extractImagesFromFile, extractDocxSections, stripHtml, SUPPORTED_ARTICLE_EXTS } from '@/shared/core/fileExtract'
+import { extractTextFromFile, extractImagesFromFile, extractDocxSections, extractPdfPages, renderPdfPages, stripHtml, SUPPORTED_ARTICLE_EXTS } from '@/shared/core/fileExtract'
+import { splitExamBook, partToExam, partTitle, bookTag, partOfExam, figurePages, passageSentences, tidyPrompt, applyTidy, TIDY_SYSTEM, chapterGroup, sortSetChapters, essaysOf, switchEssay, removeEssay } from '@/shared/core/examBook'
+import { readDocx, isFigure, IMG_MARK } from '@/shared/core/docxRead'
+import { buildOutlineBook, isRecallable, judgeRecall, recallIndexes, upgradeSentences, restructureSentences, CHAPTER_LIMIT, type RowMap, type OutlineBook } from '@/shared/core/outlineBook'
+import { findMergeTarget, hintsFrom, planChapters, mergeSentences, outlineOf, type MergeTarget } from '@/shared/core/outlineMerge'
+import { remapArticle, remapMakeBankRefs, remapNoteHtml, remapKey, remapIndex } from '@/shared/core/sentenceRemap'
+import { readingLang, readingRecall } from '@/shared/core/readingLang'
+import { essaySections } from '@/shared/core/writingExam'
+import { openWordPopup } from '@/shared/core/wordPopup'
+import { MARK_STYLES, isFillMark, isAutoMark, type MarkStyle } from '@/shared/core/markStyle'
+import { isBasicWord } from '@/shared/core/basicWords'
+import { hlKey, isSpreadable, buildBookHlIndex, spreadHitsForSentence, patternPartsFor, patternKeyOf, type HlSource } from '@/shared/core/bookHighlight'
+import { textToNoteHtml, cleanPastedHtml, tidyNotesDom } from '@/shared/core/notePaste'
+import { isTableGroup, tabulatePrompt, parseTabulate } from '@/shared/core/examTable'
+import { looksLikeCet, splitCetPaper, cetKey, looksLikeCetTranscript, parseCetTranscript, cetGroup, cetChapterTitle, organizeCetLibrary } from '@/shared/core/cetPaper'
+import { EXPLAIN_SYSTEM, explainSentences, explainTargets, explainChunks, explainPrompt, parseExplain, applyExplain, evidenceMap, questionMark } from '@/shared/core/examExplain'
+import { needsAiEnrich } from '@/shared/core/aiEnrich'
+import { sectionRange } from '@/shared/core/sentenceMaking'
+import { useRouter } from 'vue-router'
 import { stripTranscriptNoise, aiReorganizeTranscript, aiTranslateLines, aiTranslateToEnglish, aiOutlineChapters, aiFixEnglish, analyzeTranscript } from '@/shared/core/transcriptClean'
 import { similarityScore } from '@/shared/core/textSimilarity'
 import type { Article, ArticleMark, ArticleChapter, ArticleSentence } from '@/shared/types/Article'
@@ -1011,10 +1458,12 @@ import type { WordItem } from '@/shared/types/WordItem'
 import { setAgentSelectionContext, setArticleQuickActions, clearArticleQuickActions, setLastQuickActionResult, openAgentPanelWithPrefill, type ArticleQuickAction } from '@/shared/core/agentPanelState'
 import { useAgentChatStore } from '@/shared/stores/agentChatStore'
 import { readingSidePanelOpen as sidePanelOpen, readingArticleTitle } from '@/shared/core/readingPanelState'
-import { openWordLookup, setCollectMarkHook } from '@/shared/core/wordLookup'
+import { openWordLookup, setCollectMarkHook, setCollectedResolver } from '@/shared/core/wordLookup'
 import { alignJobs } from '@/shared/core/alignJob'
-import { taskFor, startTask, updateTask, finishTask, failTask, endTask, tasks, tickTask } from '@/shared/core/taskCenter'
+import { taskFor, startTask, updateTask, finishTask, failTask, endTask, tasks, tickTask, runTask } from '@/shared/core/taskCenter'
 import { toast } from '@/shared/core/toast'
+import { navToc } from '@/shared/core/navPanelState'
+import { recoverFromAliasPorts } from '@/shared/core/legacyAudio'
 import { useManageList, moveItem } from '@/shared/core/useManageList'
 import WordLookupPopover from '@/apps/word-core/components/WordLookupPopover.vue'
 import * as be from '@/shared/core/backendClient'
@@ -1057,36 +1506,73 @@ function hoverLookup(word: string, el: HTMLElement) {
   }, 350)
 }
 
-function sliceOverlappingMarks(
-  text: string,
-  marksIn: { start: number; end: number; id: string; color: string }[]
-): { start: number; end: number; mark: { start: number; end: number; id: string; color: string } | null }[] {
+type ShownMark = { start: number; end: number; id: string; color: string; style?: string }
+
+/**
+ * 波浪线的图：12×6 的一段正弦（SVG），横向平铺。
+ * 原来用两层 radial-gradient 拼弧，在 125%、150% 这类缩放下两层各自取整，弧接不上，看着像虚线。一层 SVG 不会。
+ * 线色从这个颜色的 .hl-* 上的 --hl-ln 实际算出来（自定义色也认），色值只在样式里那一处。
+ */
+const waveCache = new Map<string, string>()
+function waveImage(color: string): string {
+  const custom = color === 'custom' ? getComputedStyle(document.documentElement).getPropertyValue('--lb-custom-hl').trim() : ''
+  const key = color + custom
+  const hit = waveCache.get(key)
+  if (hit) return hit
+  const probe = (cls: string) => {
+    const el = document.createElement('span')
+    el.className = cls
+    el.style.cssText = 'position:absolute;visibility:hidden;color:var(--hl-ln, currentColor)'
+    document.body.appendChild(el)
+    const c = getComputedStyle(el).color
+    el.remove()
+    return c
+  }
+  const c = probe(`hl-${color}`)
+  const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='12' height='6'><path d='M0 3 Q3 0.6 6 3 T12 3' fill='none' stroke='${c}' stroke-width='2' stroke-linecap='round'/></svg>`
+  const url = `url("data:image/svg+xml,${encodeURIComponent(svg)}")`
+  // 样式还没装上时取到的是字色：先不缓存，下次再算
+  if (c !== probe('')) waveCache.set(key, url)
+  return url
+}
+/** 画线 span 上要带的行内变量（只有波浪线要） */
+function lineVars(style?: string, color?: string): Record<string, string> | undefined {
+  return style === 'wave' && color ? { '--wave-img': waveImage(color) } : undefined
+}
+
+/** 按所有划线的起止点把句子切成段，每段记下盖住它的全部划线（荧光和画线可以叠在一起） */
+function sliceOverlappingMarks(text: string, marksIn: ShownMark[]): { start: number; end: number; covers: ShownMark[] }[] {
   const marks = marksIn.filter(m => m.end > m.start)
-  if (!marks.length) return [{ start: 0, end: text.length, mark: null }]
+  if (!marks.length) return [{ start: 0, end: text.length, covers: [] }]
   const points = new Set<number>([0, text.length])
   for (const m of marks) {
     points.add(Math.max(0, m.start))
     points.add(Math.min(text.length, m.end))
   }
   const sorted = [...points].sort((a, b) => a - b)
-  const segments: { start: number; end: number; mark: typeof marks[0] | null }[] = []
+  const segments: { start: number; end: number; covers: ShownMark[] }[] = []
   for (let i = 0; i < sorted.length - 1; i++) {
     const s = sorted[i]
     const e = sorted[i + 1]
     if (e <= s) continue
-    const covering = marks.filter(m => m.start <= s && m.end >= e)
-    covering.sort((a, b) => (a.end - a.start) - (b.end - b.start))
-    segments.push({ start: s, end: e, mark: covering[0] || null })
+    const covers = marks.filter(m => m.start <= s && m.end >= e).sort((a, b) => (a.end - a.start) - (b.end - b.start))
+    segments.push({ start: s, end: e, covers })
   }
   return segments
 }
 
+/**
+ * 正文一句：单词可点、可悬停查词；划过线的段落里照样拆成单词。
+ * 原来划线的一段整个是一个 span、里面没有单词：划了一整句以后，句子里的词点不了、查不了、也划不了（点哪儿都是整句的菜单）。
+ * 现在荧光取盖住这段的最短那条（单词的荧光压在句子的荧光上面），画线另包一层，两种同时看得见；
+ * 点一个词，打开的是盖住它的最短那条划线的菜单。
+ */
 const ClickableSentence = defineComponent({
   props: {
     text: { type: String, required: true },
     tag: { type: String, default: 'p' },
     sentIdx: { type: Number, default: -1 },
-    marks: { type: Array as () => { start: number; end: number; id: string; color: string }[], default: () => [] }
+    marks: { type: Array as () => ShownMark[], default: () => [] }
   },
   emits: ['token-click', 'token-hover'],
   setup(props, { emit }) {
@@ -1096,27 +1582,52 @@ const ClickableSentence = defineComponent({
       try {
         const onWordClick = (t: string, event: MouseEvent) => emit('token-click', { text: t, isWord: true, markId: undefined, event })
         const children: any[] = []
+        /**
+         * 画线整条只包一层：同一条线盖住的几段（中间夹着单词的荧光）放进同一个外层 span。
+         * 原来每一段各包一层、线也各画各的 —— 波浪线在每一段、每个单词的边上重新起头，接缝处高低不齐。
+         */
+        let group: { line: ShownMark; nodes: any[]; text: string } | null = null
+        const flush = () => {
+          if (!group) return
+          const g = group
+          const onLine = (e: MouseEvent) => { if (e.target === e.currentTarget) emit('token-click', { text: g.text, isWord: false, markId: g.line.id, event: e }) }
+          // 右键整条线：出这条线的菜单（换颜色、线型、删除）。左键点里面的词是划那个词
+          const onLineMenu = (e: MouseEvent) => {
+            if (window.getSelection()?.toString().trim()) return
+            e.preventDefault()
+            emit('token-click', { text: g.text, isWord: false, markId: g.line.id, event: e })
+          }
+          children.push(h('span', { class: `mk-line mk-${g.line.style} hl-${g.line.color}`, style: lineVars(g.line.style, g.line.color), 'data-line-mark': g.line.id, onClick: onLine, onContextmenu: onLineMenu }, g.nodes))
+          group = null
+        }
         for (const seg of sliceOverlappingMarks(text, props.marks)) {
           const segText = text.slice(seg.start, seg.end)
-          if (!seg.mark) {
-            children.push(...splitIntoWordTokens(segText, onWordClick))
-            continue
+          const line = seg.covers.find(m => m.style)
+          if (group && group.line.id !== line?.id) flush()
+          const out: any[] = []
+          if (!seg.covers.length) {
+            out.push(...splitIntoWordTokens(segText, onWordClick))
+          } else {
+            const top = seg.covers[0]
+            const fill = seg.covers.find(m => !m.style)
+            /**
+             * 只盖着画线（没有荧光）的词：点它就是点这个词 —— 一键划线、查词、弹色板都照常。
+             * 原来点句子线里的任何一个词都是打开整句的菜单，句子画了线以后里面的词就划不了。
+             */
+            const inMark = (t: string, event: MouseEvent) => emit('token-click', { text: t, isWord: true, markId: fill ? fill.id : undefined, event })
+            const tokens = splitIntoWordTokens(segText, inMark)
+            // 点在空格、标点上（不是单词）也算点了这条划线
+            const onSelf = (e: MouseEvent) => { if (e.target === e.currentTarget) emit('token-click', { text: segText, isWord: false, markId: top.id, event: e }) }
+            if (fill) out.push(h('span', { class: `reading-mark hl-${fill.color}`, onClick: onSelf }, tokens))
+            else out.push(...tokens)
           }
-          const m = seg.mark
-          children.push(
-            h(
-              'span',
-              {
-                class: `reading-mark hl-${m.color}`,
-                onClick: (e: MouseEvent) => emit('token-click', { text: segText, isWord: false, markId: m.id, event: e }),
-                // 划过线的单词悬停也要出释义，跟没划线时一样
-                onMouseenter: (e: MouseEvent) => emit('token-hover', { text: segText, event: e }),
-                onMouseleave: () => emit('token-hover', { text: '', event: null as any })
-              },
-              segText
-            )
-          )
+          if (line) {
+            if (!group) group = { line, nodes: [], text: '' }
+            group.nodes.push(...out)
+            group.text += segText
+          } else children.push(...out)
         }
+        flush()
         return h(props.tag, attrs, children)
       } catch (err) {
         console.error('ClickableSentence 渲染失败，退化成纯文本', err)
@@ -1126,10 +1637,29 @@ const ClickableSentence = defineComponent({
   }
 })
 
+/**
+ * 解析模式里原文句子前面的 Q1、Q2：这句是哪几道题的出处。颜色跟着对错（没作答是主题色），
+ * 点一下右边题目栏跳到那道题。
+ */
+const QTags = defineComponent({
+  props: { tags: { type: Array as () => { no: number; mark: string }[], default: () => [] } },
+  emits: ['pick'],
+  setup(props, { emit }) {
+    return () => h('span', { class: 'q-tags' }, props.tags.map(t =>
+      h('button', {
+        class: ['q-tag', t.mark],
+        title: `第 ${t.no} 题的出处，点一下看题`,
+        onClick: (e: MouseEvent) => { e.stopPropagation(); emit('pick', t.no) },
+        onMouseup: (e: MouseEvent) => e.stopPropagation()
+      }, `Q${t.no}`)
+    ))
+  }
+})
+
 const ZhMarked = defineComponent({
   props: {
     text: { type: String, required: true },
-    marks: { type: Array as () => { id: string; color: string; zhText?: string }[], default: () => [] }
+    marks: { type: Array as () => { id: string; color: string; zhText?: string; style?: string }[], default: () => [] }
   },
   setup(props) {
     return () => {
@@ -1144,7 +1674,7 @@ const ZhMarked = defineComponent({
        */
       if (!precise.length) return props.text
       const found = precise
-        .map(m => ({ idx: props.text.indexOf(m.zhText!), len: m.zhText!.length, color: m.color }))
+        .map(m => ({ idx: props.text.indexOf(m.zhText!), len: m.zhText!.length, color: m.color, style: m.style }))
         .filter(x => x.idx >= 0)
         .sort((a, b) => a.idx - b.idx)
       const segs: any[] = []
@@ -1152,7 +1682,7 @@ const ZhMarked = defineComponent({
       for (const f of found) {
         if (f.idx < pos) continue // 跟前一段重叠就跳过，避免交叉高亮
         if (f.idx > pos) segs.push(props.text.slice(pos, f.idx))
-        segs.push(h('span', { class: `reading-mark hl-${f.color}` }, props.text.slice(f.idx, f.idx + f.len)))
+        segs.push(h('span', { class: f.style ? `mk-line mk-${f.style} hl-${f.color}` : `reading-mark hl-${f.color}`, style: lineVars(f.style, f.color) }, props.text.slice(f.idx, f.idx + f.len)))
         pos = f.idx + f.len
       }
       if (pos < props.text.length) segs.push(props.text.slice(pos))
@@ -1295,14 +1825,15 @@ function stripLeadingToc(body: string, allTitles: string[]): string {
  */
 function buildExamArticle(title: string, raw: string, source: string, sourceUrl?: string, groupId?: string): Article | null {
   const exam = parseExamPaper(raw, title)
-  if (!exam || !exam.passage.trim()) return null
+  // 听力题目页可以没有原文（原文在另一页，导入后按标题自动配上）
+  if (!exam || (!exam.passage.trim() && !(exam.type === 'listening' && exam.groups.length))) return null
   const finalTitle = title || exam.title || exam.passageTitle || '未命名试题'
   const now = new Date().toISOString()
   return {
     id: `art-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     title: finalTitle,
     rawEnglish: raw,
-    sentences: examSentences(exam.passage, finalTitle),
+    sentences: exam.passage.trim() ? examSentences(exam.passage, finalTitle) : [],
     source,
     sourceUrl,
     notes: '',
@@ -1337,19 +1868,42 @@ function alignSkipping(
 
 /** 试题正文分句：标出自然段，Part 1 这类不朗读的行对轴时跳过 */
 function examSentences(passage: string, title: string): ArticleSentence[] {
-  const sentences = splitToSentences(passage, title).sentences
-  const starts = paragraphStartsOf(sentences, passage)
-  return sentences.map((s, i) => ({
-    ...s,
-    ...(starts.has(i) ? { para: true } : {}),
-    ...(isUnspokenLine(s.en) ? { noAlign: true } : {})
-  }))
+  const one = (text: string): ArticleSentence[] => {
+    const sentences = splitToSentences(text, title).sentences
+    const starts = paragraphStartsOf(sentences, text)
+    return sentences.map((s, i) => ({
+      ...s,
+      ...(starts.has(i) ? { para: true } : {}),
+      ...(isUnspokenLine(s.en) ? { noAlign: true } : {})
+    }))
+  }
+  /**
+   * 正文里的小标题（没有句号的短行）单独成一句。
+   * 原来分句器只认英文句号，小标题会跟下一段粘成一句：「Researchers are working to reduce these threats A Last year, …」
+   * 下一段是中文（双语稿里这一行的译文）的不算小标题。
+   */
+  const paras = passage.split(/\n{2,}/)
+  const out: ArticleSentence[] = []
+  let buf: string[] = []
+  const flush = () => { if (buf.length) { out.push(...one(buf.join('\n\n'))); buf = [] } }
+  paras.forEach((p, i) => {
+    const next = paras[i + 1] || ''
+    if (looksLikeHeading(p) && !/[\u4e00-\u9fff]/.test(next.slice(0, 20))) {
+      flush()
+      out.push({ en: p.trim(), zh: '', para: true, ...(isUnspokenLine(p) ? { noAlign: true } : {}) })
+    } else buf.push(p)
+  })
+  flush()
+  return out
 }
 
 function buildArticle(title: string, raw: string, source: string, sourceUrl?: string, groupId?: string): Article {
+  // 做题网站整页复制带进来的按钮、播放器、快捷键说明，先去掉
+  raw = stripSiteNoise(raw)
+  title = (title || '').trim()
   if (looksLikeExam(raw)) {
     const ex = buildExamArticle(title, raw, source, sourceUrl, groupId)
-    if (ex) return ex
+    if (ex) return tidyImportedArticle(ex).article
   }
   const finalTitle = title || '未命名文章'
   const secs = splitMarkdownSections(raw)
@@ -1389,10 +1943,39 @@ function buildArticle(title: string, raw: string, source: string, sourceUrl?: st
   }
 }
 
+/** 导入一篇：保存后整理真题（同名的题目和原文合成一篇，收进《剑雅N》） */
+async function saveImported(a: Article) {
+  await readerStore.saveArticle(a)
+  await organizeExamsQuietly()
+}
+
+/** 整理真题，有改动就在右下角说一声；当前打开的那篇被并掉了就跳到合并后的那篇 */
+async function organizeExamsQuietly() {
+  const openId = article.value?.id
+  const openKey = titleKey(article.value?.title || '')
+  const r = await readerStore.organizeExams()
+  const parts: string[] = []
+  if (r.merged.length) parts.push(`${r.merged.length} 个部分的题目和原文合成了一套（${r.merged.slice(0, 3).join('、')}${r.merged.length > 3 ? '…' : ''}）`)
+  if (r.shelved.length) parts.push(`${r.shelved.length} 篇收进了真题书`)
+  if (parts.length) batchMessage.value = `已整理：${parts.join('；')}`
+  if (openId && !readerStore.articles.some(x => x.id === openId)) {
+    const hit = readerStore.articles.find(x => !x.isBook && titleKey(x.title) === openKey && x.exam)
+    if (hit) openArticle(hit.id)
+  }
+}
+
 async function createFromPaste() {
   if (!pasteText.value.trim()) return
+  // 四六级整套：一部分一章，存成一本书；听力原文并进已有的那本
+  if ((looksLikeCetTranscript(pasteText.value) && await attachCetScript(pasteText.value)) ||
+      (looksLikeCet(pasteText.value) && await saveCetBook(pasteText.value, pasteTitle.value, pasteGroupId.value))) {
+    pasteText.value = ''
+    pasteTitle.value = ''
+    showImportPanel.value = false
+    return
+  }
   const a = buildArticle(pasteTitle.value, pasteText.value, 'paste', undefined, pasteGroupId.value)
-  await readerStore.saveArticle(a)
+  await saveImported(a)
   pasteText.value = ''
   pasteTitle.value = ''
   showImportPanel.value = false
@@ -1427,14 +2010,29 @@ async function importFiles(files: File[]) {
   try {
     for (const file of files) {
       try {
+        // 本软件导出的包：原样导回（文章、音频、对轴、笔记、答案）
+        if (/\.zip$/i.test(file.name)) {
+          const n = await importPackageFile(file)
+          batchMessage.value = `已从《${file.name}》导回 ${n} 篇`
+          ok++
+          continue
+        }
+        // 整本真题：拆成一本书，一个模块一章
+        if (/\.pdf$/i.test(file.name) && await importExamBook(file)) { ok++; continue }
+        if (/\.docx$/i.test(file.name) && await importExamDocx(file)) { ok++; continue }
+        // 自己整理的资料（标题 1~6 分好了层）：按标题拆成一本书，章内的小标题当大纲
+        if (/\.docx$/i.test(file.name) && await importOutlineDocx(file)) { ok++; continue }
         const text = await extractTextFromFile(file)
+        if (/\.pdf$/i.test(file.name) && text.replace(/\s+/g, '').length < 200) throw new Error('PDF 无文字层')
+        if (looksLikeCetTranscript(text) && await attachCetScript(text)) { ok++; continue }
+        if (looksLikeCet(text) && await saveCetBook(text, '', pasteGroupId.value)) { ok++; continue }
         const a = buildArticle(file.name.replace(/\.[^.]+$/, ''), text, 'file', undefined, pasteGroupId.value)
         // 试题文件里的图（作文图表、听力地图）一并挂到题目栏
         if (a.exam) {
           const images = await extractImagesFromFile(file)
           if (images.length) a.exam = { ...a.exam, images }
         }
-        await readerStore.saveArticle(a)
+        await saveImported(a)
         ok++
       } catch (err) {
         failMsgs.push(`${file.name}：${err instanceof Error ? err.message : '解析失败'}`)
@@ -1449,6 +2047,479 @@ async function importFiles(files: File[]) {
     importingFile.value = false
   }
 }
+
+/**
+ * 整本真题（剑雅这类）→ 一本书。
+ * 每套的听力 4 段、阅读 3 篇、写作 2 题、口语各成一章；听力原文和书后答案归到对应的章。
+ * 拆分、原文、答案都是规则做的；题目的版面（表格、分栏）导入后再交给 AI 整理。
+ */
+async function importExamBook(file: File): Promise<boolean> {
+  const { pages, pdfPage } = await extractPdfPages(file)
+  const sk = splitExamBook(pages)
+  if (!sk) return false
+  // 图片题、地图、图表：把原书那几页渲染成图挂在题目上。
+  // 一张横页扫两页的扫描件，拆出来的页号和 PDF 的页号不一样，要换算
+  const figs = new Set<number>()
+  for (const p of sk.parts) for (const n of figurePages(p)) figs.add(n)
+  const rendered = await renderPdfPages(file, [...new Set([...figs].map(n => pdfPage[n - 1]))])
+  const images: Record<number, string> = {}
+  for (const n of figs) if (rendered[pdfPage[n - 1]]) images[n] = rendered[pdfPage[n - 1]]
+  await saveExamBook(sk, file.name.replace(/\.[^.]+$/, ''), {
+    figuresOf: p => figurePages(p).map(n => images[n]).filter(Boolean),
+    groupId: pasteGroupId.value || undefined
+  })
+  return true
+}
+
+/**
+ * 整本真题的 Word 版（PDF 转出来的那种）。
+ * 文字、表格、文本框按文档顺序读出来再拆；题目里的图（地图、图表、图片选项）是 Word 里真正的图片，
+ * 原样挂到它所在的那个模块上。分隔线、项目符号这类小图不要。
+ */
+async function importExamDocx(file: File): Promise<boolean> {
+  const doc = await readDocx(await file.arrayBuffer())
+  const sk = splitExamBook([doc.lines])
+  if (!sk) return false
+  const urls = new Map<string, string>()
+  const urlOf = (id: string): string => {
+    if (urls.has(id)) return urls.get(id)!
+    const img = doc.images[id]
+    let bin = ''
+    for (let i = 0; i < img.data.length; i += 0x8000) bin += String.fromCharCode(...img.data.subarray(i, i + 0x8000))
+    const url = `data:${img.mime};base64,${btoa(bin)}`
+    urls.set(id, url)
+    return url
+  }
+  await saveExamBook(sk, file.name.replace(/\.[^.]+$/, ''), {
+    figuresOf: p => [...new Set(p.figures || [])].filter(id => doc.images[id] && isFigure(doc.images[id])).slice(0, 8).map(urlOf),
+    groupId: pasteGroupId.value || undefined
+  })
+  return true
+}
+
+/**
+ * 带标题层级的 Word（雅思口语、作文这类自己整理的资料）→ 一本书。
+ * 拆章、认词伙、配中英全是规则做的（shared/core/outlineBook.ts），不调 AI。
+ * 只拆出一章的，存成一篇带大纲的文章。标题不够三个的不走这条路，回到普通导入。
+ */
+async function importOutlineDocx(file: File): Promise<boolean> {
+  const doc = await readDocx(await file.arrayBuffer())
+  const fileTitle = file.name.replace(/\.[^.]+$/, '')
+  const lines = doc.lines.map((t, i) => ({ text: t.startsWith(IMG_MARK) ? '' : t, level: doc.heads[i] || 0 }))
+  let book = buildOutlineBook(lines, fileTitle)
+  if (!book) return false
+  // 以前导过的同一份文档（改过再导）：并进原来那本，拆章照旧书的拆法
+  const old = findMergeTarget(readerStore.articles, book)
+  if (old?.target.isBook) book = buildOutlineBook(lines, fileTitle, CHAPTER_LIMIT, hintsFrom(old.chapters)) || book
+  const now = new Date().toISOString()
+  const stamp = Date.now().toString(36)
+  const groupId = pasteGroupId.value || undefined
+  const toArticle = (c: (typeof book.chapters)[number], i: number, partOfBook?: string): Article => ({
+    id: `art-${stamp}-${i}`,
+    title: c.title,
+    rawEnglish: c.raw,
+    sentences: c.sentences,
+    source: 'file',
+    notes: '',
+    reciteDraft: '',
+    needsCleanup: false,
+    groupId,
+    marks: [],
+    chapters: c.outline.length ? c.outline : undefined,
+    ...(c.path.length ? { tocPath: c.path } : {}),
+    ...(partOfBook ? { partOfBook } : {}),
+    createdAt: now,
+    updatedAt: now
+  })
+  if (old) {
+    await updateOutlineBook(old, book, toArticle)
+    return true
+  }
+  if (book.chapters.length === 1) {
+    await readerStore.saveArticle({ ...toArticle(book.chapters[0], 0), title: book.title })
+    toast(`《${book.title}》${book.chapters[0].outline.length} 个小标题`, 'ok')
+    return true
+  }
+  const bookId = `book-${stamp}`
+  const chapters = book.chapters.map((c, i) => toArticle(c, i, bookId))
+  for (const c of chapters) await readerStore.saveArticle(c)
+  await readerStore.saveArticle({
+    id: bookId,
+    title: book.title,
+    sentences: [],
+    rawEnglish: '',
+    source: 'file',
+    notes: '',
+    groupId,
+    marks: [],
+    isBook: true,
+    chapterIds: chapters.map(c => c.id),
+    lastLearnIndex: 0,
+    createdAt: now,
+    updatedAt: now
+  } as Article)
+  const phrases = chapters.reduce((k, c) => k + c.sentences.filter(isRecallable).length, 0)
+  toast(`《${book.title}》${chapters.length} 章${phrases ? ` · ${phrases} 条可默写` : ''}`, 'ok')
+  return true
+}
+
+/**
+ * 同一份文档改过以后再导入：并进原来那本（shared/core/outlineMerge.ts）。
+ * 学过的不动：旧句子一条不删、一个字不改，划线、默写、笔记、题库、书签都在；新文档多出来的行插到对应位置，
+ * 旧句子没有中文、新文档里有的补上；新章插在它前一章后面，新文档里没有的旧章留着。
+ */
+async function updateOutlineBook(
+  t: MergeTarget,
+  book: OutlineBook,
+  make: (c: OutlineBook['chapters'][number], i: number, partOfBook?: string) => Article
+) {
+  const isBook = !!t.target.isBook
+  const plan = isBook ? planChapters(t.chapters, book.chapters) : { match: [t.target.id], order: [t.target.id] }
+  const maps = new Map<string, RowMap>()
+  const created = new Map<number, string>()
+  let rows = 0
+  let filled = 0
+  for (let j = 0; j < book.chapters.length; j++) {
+    const c = book.chapters[j]
+    const id = plan.match[j]
+    if (!id) {
+      const a = make(c, j, t.target.id)
+      await readerStore.saveArticle({ ...a, groupId: t.target.groupId })
+      created.set(j, a.id)
+      continue
+    }
+    const cur = readerStore.articles.find(x => x.id === id)
+    const m = cur ? mergeSentences(cur.sentences, c.sentences) : null
+    if (!cur || !m) continue
+    rows += m.added
+    filled += m.filled
+    if (id === recallOwner) flushRecallDrafts()
+    maps.set(id, m.map)
+    const moved = remapArticle(cur, m.sentences, m.map)
+    const outline = outlineOf(m.sentences)
+    await readerStore.saveArticle({
+      ...moved,
+      chapters: outline.length ? outline : moved.chapters,
+      rawEnglish: c.raw,
+      notes: remapNoteHtml(cur.notes || '', id, m.map, true),
+      ...(cur.chapterNotes ? { chapterNotes: cur.chapterNotes.map(h => remapNoteHtml(h || '', id, m.map, true)) } : {})
+    })
+    // 断句不同时补进来的整段中文：下次打开按句配回各句（restructureSentences）
+    upgradedIds.delete(id)
+  }
+  let ids = [t.target.id]
+  if (isBook) {
+    ids = plan.order.map(x => (typeof x === 'number' ? created.get(x) : x)).filter(Boolean) as string[]
+    const b = readerStore.articles.find(x => x.id === t.target.id)!
+    // 笔记页按章存（第 k 页是第 k 章的）：插了新章要按 id 重排，和 mergeBookInto 一样
+    const noteById = new Map<string, string>()
+    ;(b.chapterIds || []).forEach((id, k) => { const n = b.chapterNotes?.[k]; if (n) noteById.set(id, n) })
+    const reading = b.chapterIds?.[b.lastLearnIndex || 0]
+    await readerStore.saveArticle({
+      ...b,
+      chapterIds: ids,
+      ...(b.chapterNotes ? { chapterNotes: ids.map(id => noteById.get(id) || '') } : {}),
+      lastLearnIndex: Math.max(0, reading ? ids.indexOf(reading) : 0)
+    })
+  }
+  await remapStoredRefs(ids, maps, isBook ? t.target : null, t.target.id)
+  const parts = [created.size ? `新增 ${created.size} 章` : '', rows ? `${rows} 句` : '', filled ? `补中文 ${filled} 处` : ''].filter(Boolean)
+  toast(parts.length ? `《${t.target.title}》已更新 · ${parts.join(' · ')}` : `《${t.target.title}》无新内容`, 'ok')
+}
+
+/**
+ * 四六级整套真题（shared/core/cetPaper）：写作、听力 A/B/C、选词填空、长篇阅读、仔细阅读两篇、翻译，一部分一章，存成一本书。
+ * 拆不出来返回 false，调用方照普通文章导入。
+ */
+/**
+ * 四六级收进「英语六级 / 英语四级」一本书（cetPaper.organizeCetLibrary）：
+ * 一套一本的旧书搬进去、单独一篇的听力原文并进对应的听力、写作翻译的格式摆正、按年月套排好。
+ * 打开阅读助手、导入四六级之后各跑一次；没有要动的什么都不做。
+ */
+let cetOrganizing = false
+async function organizeCet(): Promise<boolean> {
+  if (cetOrganizing) return false
+  cetOrganizing = true
+  try {
+    const plan = organizeCetLibrary(readerStore.articles as any[])
+    if (!plan.save.length && !plan.remove.length) return false
+    for (const a of plan.save) await readerStore.saveArticle(a as Article)
+    if (plan.remove.length) await readerStore.deleteArticles(plan.remove)
+    const openId = article.value?.id || readerStore.currentId
+    if (openId && plan.moved[openId]) openArticle(plan.moved[openId])
+    if (plan.summary.length) toast(`已收进「${plan.save.find(x => x.isBook)?.title || '英语六级'}」：${plan.summary.length} 项`, 'ok')
+    if (plan.realign.length) void realignCetScripts(plan.realign)
+    return true
+  } finally {
+    cetOrganizing = false
+  }
+}
+
+/**
+ * 听力原文补上了录音里念的考试说明、题组说明之后，原来的句子时间作废：拿各节已经挂着的音频重新对轴（排队）。
+ */
+async function realignCetScripts(ids: string[]) {
+  const { decodeTo16k } = await import('@/shared/core/w2v2Aligner')
+  const { startAlignJob } = await import('@/shared/core/alignJob')
+  let n = 0
+  for (const id of ids) {
+    const a = readerStore.articles.find(x => x.id === id)
+    if (!a?.audioUrl) continue
+    try {
+      const res = await fetch(a.audioUrl)
+      if (!res.ok) continue
+      const pcm = await decodeTo16k(await res.blob())
+      if (startAlignJob(a.id, pcm, a.title)) n++
+    } catch (e) {
+      console.warn('[四六级] 重新对轴失败：', a.title, e)
+    }
+  }
+  if (n) toast(`${n} 节听力原文补上了考试说明，重新对轴中`, 'ok')
+}
+
+async function saveCetBook(raw: string, title: string, groupId?: string): Promise<boolean> {
+  const r = splitCetPaper(raw, title.trim())
+  const key = r ? cetKey(r.title) : ''
+  if (!r || !key) return false
+  const now = new Date().toISOString()
+  const stamp = Date.now().toString(36)
+  // 合集里已经有的部分不动（作答、解析、划线、原文、音频都在上面），只补没有的
+  const have = new Set(readerStore.articles.filter(a => !a.isBook && cetGroup(a.title)?.key === key).map(a => cetGroup(a.title)!.part))
+  const add = r.parts.filter(p => !have.has(p.name))
+  for (const [i, p] of add.entries()) {
+    await readerStore.saveArticle({
+      id: `art-${stamp}-${i}`, title: cetChapterTitle(key, p.name), rawEnglish: p.exam.passage,
+      sentences: p.exam.passage ? passageSentences(p.exam.passage).map(x => ({ ...x, zh: '' })) : [],
+      source: 'file', notes: '', reciteDraft: '', needsCleanup: false, groupId, marks: [],
+      exam: p.exam, examAnswers: {}, createdAt: now, updatedAt: now
+    } as Article)
+  }
+  await organizeCet()
+  const set = cetGroup(cetChapterTitle(key, '写作'))!.set
+  toast(add.length ? `${set} · ${add.length} 部分` : `${set} 已存在`, 'ok')
+  const first = readerStore.articles.find(a => cetGroup(a.title)?.key === key && !a.isBook)
+  if (first) openArticle(first.id)
+  return true
+}
+
+/**
+ * 四六级听力原文：先存成一篇，再由 organizeCet 并进那一套的听力 Section A / B / C（并进去了这一篇就删掉）。
+ * 那一套还没导进来：先留着这一篇，以后导入卷子时自动并进去。
+ */
+async function attachCetScript(raw: string): Promise<boolean> {
+  const t = parseCetTranscript(raw)
+  const key = t ? cetKey(t.title) : ''
+  if (!t || !key) return false
+  const now = new Date().toISOString()
+  const id = `art-${Date.now().toString(36)}-script`
+  const title = `听力原文 ${cetGroup(cetChapterTitle(key, '写作'))!.set}`
+  await readerStore.saveArticle({
+    id, title, rawEnglish: raw, sentences: passageSentences(raw).map(x => ({ ...x, zh: '' })),
+    source: 'file', notes: '', reciteDraft: '', needsCleanup: false, marks: [], createdAt: now, updatedAt: now
+  } as Article)
+  await organizeCet()
+  if (readerStore.articles.some(a => a.id === id)) toast(`${title}：未找到这一套的听力`, 'error')
+  else {
+    toast(`${title} · 已并入`, 'ok')
+    const first = readerStore.articles.find(a => cetGroup(a.title)?.key === key && cetGroup(a.title)?.kind === 'listening')
+    if (first) openArticle(first.id)
+  }
+  return true
+}
+
+/**
+ * 拆好的骨架存成一本书。
+ * old：以前整本当一篇导进来的那条文章 —— 原地变成书（id、分组、置顶、书签不变），
+ * 已经翻过的句子按英文原句带到各章里，不用重翻。
+ */
+async function saveExamBook(
+  sk: NonNullable<ReturnType<typeof splitExamBook>>,
+  bookTitle: string,
+  opts: { figuresOf?: (p: NonNullable<ReturnType<typeof splitExamBook>>['parts'][number]) => string[]; groupId?: string; old?: Article } = {}
+) {
+  const tag = bookTag(bookTitle)
+  const now = new Date().toISOString()
+  const stamp = Date.now().toString(36)
+  const bookId = opts.old?.id || `book-${stamp}`
+  const groupId = opts.old ? opts.old.groupId : opts.groupId
+  const norm = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+  const zhByEn = new Map((opts.old?.sentences || []).filter(x => x.zh).map(x => [norm(x.en), x.zh]))
+  const chapters: Article[] = sk.parts.map((p, i) => {
+    const exam = partToExam(p)
+    const imgs = opts.figuresOf ? opts.figuresOf(p) : []
+    if (imgs.length) exam.images = imgs
+    const base: Article = {
+      id: `art-${stamp}-${i}`,
+      title: partTitle(p, tag),
+      rawEnglish: exam.passage,
+      sentences: passageSentences(exam.passage).map(x => ({ ...x, zh: zhByEn.get(norm(x.en)) || '' })),
+      source: 'file',
+      notes: '',
+      reciteDraft: '',
+      needsCleanup: false,
+      groupId,
+      marks: [],
+      partOfBook: bookId,
+      createdAt: now,
+      updatedAt: now
+    }
+    return p.kind === 'speaking' ? base : { ...base, exam, examAnswers: {} }
+  })
+  for (const c of chapters) await readerStore.saveArticle(c)
+  await readerStore.saveArticle({
+    ...(opts.old || {}),
+    id: bookId,
+    title: bookTitle,
+    sentences: [],
+    rawEnglish: '',
+    source: opts.old?.source || 'file',
+    notes: opts.old?.notes || '',
+    groupId,
+    marks: [],
+    chapters: undefined,
+    exam: undefined,
+    examAnswers: undefined,
+    needsCleanup: false,
+    isBook: true,
+    chapterIds: chapters.map(c => c.id),
+    lastLearnIndex: 0,
+    createdAt: opts.old?.createdAt || now,
+    updatedAt: now
+  } as Article)
+  toast(`《${bookTitle}》${sk.tests} 套 · ${chapters.length} 章`, 'ok')
+  if (aiReady.value) tidyBook(bookId)
+}
+
+/**
+ * 以前整本当一篇导进来的真题：从它存着的原始文字拆成一本书。
+ * 旧的提取不带版面位置，分栏的地方不如重新导入 PDF 准，也没有配图；
+ * 但套题、模块、听力原文、答案都能分出来，已有的译文保留。
+ */
+async function splitWholeBook(a: Article): Promise<boolean> {
+  const raw = a.rawEnglish || ''
+  if (a.isBook || a.partOfBook || a.exam?.src === 'book' || raw.length < 20000) return false
+  if (!/READING PASSAGE\s+1/.test(raw) || !/(SECTION|PART)\s+1/.test(raw)) return false
+  const sk = splitExamBook([raw.replace(/\r\n/g, '\n').split('\n')])
+  if (!sk || sk.parts.length < 6) return false
+  await saveExamBook(sk, a.title, { old: a })
+  return true
+}
+
+/** 这本书是不是真题拆出来的（章节带原书位置） */
+function isExamBook(a: Article): boolean {
+  const byId = new Map(readerStore.articles.map(x => [x.id, x]))
+  return !!a.isBook && (a.chapterIds || []).some(id => byId.get(id)?.exam?.src === 'book')
+}
+
+/**
+ * AI 整理一章的题目。返回没被采用的原因（全部采用时为空）。
+ * 听力原文不经过模型；阅读正文只有在没划线、没译文、没对过轴时才替换。
+ */
+async function tidyExamArticle(id: string): Promise<string> {
+  const a = readerStore.articles.find(x => x.id === id)
+  const part = a?.exam ? partOfExam(a.exam) : null
+  if (!a?.exam || !part) return ''
+  const reply = await askAi(tidyPrompt(part, a.exam), TIDY_SYSTEM, 8000, 180_000, true)
+  const cur = readerStore.articles.find(x => x.id === id)
+  if (!cur?.exam) return ''
+  const r = applyTidy(cur.exam, part, reply)
+  const exam = { ...r.exam, tidied: true }
+  const passageChanged = exam.passage !== cur.exam.passage
+  const untouched = !cur.marks?.length && !cur.sentences.some(x => x.zh || x.audioStart != null)
+  if (passageChanged && !untouched) {
+    exam.passage = cur.exam.passage
+    exam.passageTitle = cur.exam.passageTitle
+  }
+  await readerStore.saveArticle({
+    ...cur,
+    exam,
+    ...(passageChanged && untouched ? { sentences: passageSentences(exam.passage), rawEnglish: exam.passage } : {})
+  })
+  return r.rejected.join('；')
+}
+
+/**
+ * 一章的译文：题目（说明、题干、选项、作文题干）和正文（听力原文、阅读文章、范文、口语题）。
+ * 已经有译文的不重翻。
+ */
+async function translateChapter(id: string) {
+  let cur = readerStore.articles.find(x => x.id === id)
+  if (!cur) return
+  if (cur.exam) {
+    const todo = examTexts(cur.exam).filter(t => !cur!.exam!.zh?.[t])
+    if (todo.length) {
+      const zh: Record<string, string> = { ...(cur.exam.zh || {}) }
+      for (let i = 0; i < todo.length; i += 30) {
+        const slice = todo.slice(i, i + 30)
+        const out = await aiTranslateLines(slice)
+        slice.forEach((t, k) => { if (out[k]) zh[t] = out[k] })
+      }
+      cur = readerStore.articles.find(x => x.id === id)
+      if (cur?.exam) await readerStore.saveArticle({ ...cur, exam: { ...cur.exam, zh } })
+    }
+  }
+  cur = readerStore.articles.find(x => x.id === id)
+  if (!cur) return
+  const need = cur.sentences.map((_, i) => i).filter(i => !cur!.sentences[i].zh && !cur!.sentences[i].noAlign && /[A-Za-z]{2}/.test(cur!.sentences[i].en))
+  if (!need.length) return
+  const zhAt = new Map<number, string>()
+  for (let i = 0; i < need.length; i += 25) {
+    const slice = need.slice(i, i + 25)
+    const out = await aiTranslateLines(slice.map(k => cur!.sentences[k].en))
+    slice.forEach((k, j) => { if (out[j]) zhAt.set(k, out[j]) })
+  }
+  // 翻译期间句子可能被改过（切了范文、重排了正文）：英文还对得上才写回
+  const now = readerStore.articles.find(x => x.id === id)
+  if (!now) return
+  await readerStore.saveArticle({
+    ...now,
+    sentences: now.sentences.map((x, k) => (zhAt.has(k) && !x.zh && x.en === cur!.sentences[k]?.en ? { ...x, zh: zhAt.get(k)! } : x))
+  })
+}
+
+/** 这一章还有没有要整理的：题目没整理过，或者还缺译文 */
+function chapterNeedsTidy(a?: Article): boolean {
+  if (!a) return false
+  const e = a.exam
+  if (e?.part && (e.part.kind === 'listening' || e.part.kind === 'reading') && !e.tidied) return true
+  if (e && examTexts(e).some(t => !e.zh?.[t])) return true
+  // 有原文、还有能判断却没答案 / 解析的题
+  if (e && aiReady.value && explainSentences(a.sentences).length && explainTargets(e, true).length) return true
+  return a.sentences.some(x => !x.zh && !x.noAlign && /[A-Za-z]{2}/.test(x.en))
+}
+
+/** 一本真题排队整理：题目版面 → 题目译文 → 正文译文 */
+async function tidyBook(bookId: string) {
+  const book = readerStore.articles.find(a => a.id === bookId)
+  const ids = (book?.chapterIds || []).filter(id => chapterNeedsTidy(readerStore.articles.find(a => a.id === id)))
+  if (!book || !ids.length) return
+  let stop = false
+  await runTask(
+    { id: `tidy:${bookId}`, kind: '整理', subject: book.title, cancel: () => { stop = true } },
+    async ({ progress }) => {
+      let done = 0
+      for (let i = 0; i < ids.length && !stop; i++) {
+        progress(readerStore.articles.find(a => a.id === ids[i])?.title || '', i / ids.length)
+        try {
+          const e0 = readerStore.articles.find(a => a.id === ids[i])?.exam
+          const structural = !!e0?.part && (e0.part.kind === 'listening' || e0.part.kind === 'reading') && !e0.tidied
+          const rejected = structural ? await tidyExamArticle(ids[i]) : ''
+          if (!stop) await translateChapter(ids[i])
+          // 原文在，能判断的题顺手把答案、解析、出处跑出来（书后已有答案的只写解析、找出处）
+          if (!stop) await explainArticle(ids[i]).catch(e => console.warn('[试题] AI 解析失败：', e))
+          if (!rejected) done++
+        } catch (e) {
+          // 没配好就不用往下试了
+          if (e instanceof AiError && /API Key|模型名称/.test(e.message)) throw e
+          console.warn('[试题] 整理失败：', e)
+        }
+      }
+      return `${done} / ${ids.length}`
+    },
+    { cancelled: () => stop }
+  )
+}
+
 
 async function confirmWholeImport() {
   if (!sectionSplitPrompt.value) return
@@ -1582,15 +2653,46 @@ function openArticle(id: string) {
     const mark = a?.lastChapter
     if (a && (a.chapters?.length || 0) > 1 && typeof mark === 'number' &&
         a.chapters!.some(c => c.sentenceIndex === mark)) {
-      jumpToChapter(mark)
+      if (a.chapters!.some(c => c.level)) jumpToOutline(mark)
+      else jumpToChapter(mark)
       return
     }
     const el = document.querySelector('.reader-split > .article-view')
     if (el) el.scrollTop = 0
   })
 }
+/*
+ * 删除要确认（2026-12-02）：原来点「删除」直接删，书架上手一滑把整本雅思真题删了。
+ * 删书连同书里的章一起删（原来只删书壳，章变成看不见的孤儿还占着地方）。删掉的进回收站：设置 › 数据管理里能恢复。
+ */
+const confirmState = ref<{ title: string; detail: string; ok: string } | null>(null)
+let confirmResolve: ((v: boolean) => void) | null = null
+function askConfirm(title: string, detail = '', ok = '删除'): Promise<boolean> {
+  confirmState.value = { title, detail, ok }
+  return new Promise(res => { confirmResolve = res })
+}
+function confirmDone(v: boolean) {
+  confirmState.value = null
+  confirmResolve?.(v)
+  confirmResolve = null
+}
+/** 要删的 id：书连同它的章 */
+function withChapters(ids: string[]): string[] {
+  const out = new Set<string>()
+  for (const id of ids) {
+    out.add(id)
+    const a = readerStore.articles.find(x => x.id === id)
+    if (a?.isBook) for (const c of a.chapterIds || []) out.add(c)
+  }
+  return [...out]
+}
 async function removeArticle(id: string) {
-  await readerStore.deleteArticle(id)
+  const a = readerStore.articles.find(x => x.id === id)
+  if (!a) return
+  const n = a.isBook ? (a.chapterIds || []).length : 0
+  const ok = await askConfirm(`删除《${a.title}》？`, a.isBook ? `连同书里 ${n} 章 · 回收站可恢复` : '回收站可恢复')
+  if (!ok) return
+  await readerStore.deleteArticles(withChapters([id]))
 }
 
 const articleSearch = ref('')
@@ -1702,27 +2804,6 @@ async function mergeChapters(a: number, b2: number) {
   batchMessage.value = `已并入《${prev.title}》，共 ${merged.sentences.length} 句`
 }
 
-const bookSideWidth = ref(Number(localStorage.getItem('lb-book-side-w')) || 320)
-
-/** 拖右边缘改宽度，范围 220–720px */
-function startBookResize(e: PointerEvent) {
-  e.preventDefault()
-  const startX = e.clientX
-  const startW = bookSideWidth.value
-  const move = (ev: PointerEvent) => {
-    bookSideWidth.value = Math.max(220, Math.min(720, startW + (ev.clientX - startX)))
-  }
-  const up = () => {
-    window.removeEventListener('pointermove', move)
-    window.removeEventListener('pointerup', up)
-    localStorage.setItem('lb-book-side-w', String(bookSideWidth.value))
-  }
-  window.addEventListener('pointermove', move)
-  window.addEventListener('pointerup', up)
-}
-
-const bookSideFolded = ref(localStorage.getItem('lb-book-side') === '0')
-watch(bookSideFolded, v => localStorage.setItem('lb-book-side', v ? '0' : '1'))
 const chapterSearch = ref('')
 
 /**
@@ -1751,6 +2832,205 @@ const shownChapters = computed(() => {
     return 0
   })
 })
+
+/* ---------- 套题书的两级目录 ---------- */
+const KIND_ICON: Record<string, string> = {
+  listening: 'ri-headphone-line',
+  reading: 'ri-book-open-line',
+  writing: 'ri-quill-pen-line',
+  speaking: 'ri-mic-line',
+  translation: 'ri-translate-2'
+}
+const KIND_ORDER = ['listening', 'reading', 'writing', 'speaking']
+/** 四六级按卷子顺序：写作、听力、阅读、翻译 */
+const CET_KIND_ORDER = ['writing', 'listening', 'reading', 'translation']
+
+/**
+ * 章属于哪一套、哪个模块：雅思「剑17 Test 1 听力 Part 1」（examBook.chapterGroup），
+ * 四六级「2025年12月六级 第1套 听力 Section A」（cetPaper.cetGroup）。label 是模块按钮上的字（A、B、C1）
+ */
+function partGroup(title: string): { set: string; kind: string; kindName: string; short: string; no: number; label?: string } | null {
+  const g = chapterGroup(title)
+  if (g) return g
+  const c = cetGroup(title)
+  return c ? { set: c.set, kind: c.kind, kindName: c.kindName, short: c.part, no: c.no, label: c.label } : null
+}
+
+interface SetItem { idx: number; title: string; kind: string; kindName: string; no: number; label?: string }
+interface ExamSet { name: string; items: SetItem[]; kinds: { kind: string; name: string; items: SetItem[] }[] }
+
+/**
+ * 书里的套题：章节名是「剑17 Test 1 听力 Part 1」这种格式的，连续同一套的归成一组。
+ * 只认连续的，这样目录的显示顺序和 chapterIds 一致，拖动排序不用另算。
+ */
+const examSets = computed<ExamSet[]>(() => {
+  const sets: ExamSet[] = []
+  let prev = ''
+  bookChapters.value.forEach((c, idx) => {
+    const g = partGroup(c.title)
+    if (!g) { prev = ''; return }
+    if (g.set !== prev) { sets.push({ name: g.set, items: [], kinds: [] }); prev = g.set }
+    sets[sets.length - 1].items.push({ idx, title: c.title, kind: g.kind, kindName: g.kindName, no: g.no, label: g.label })
+  })
+  for (const st of sets) {
+    for (const kind of st.items.some(x => x.kind === 'translation') ? CET_KIND_ORDER : KIND_ORDER) {
+      const items = st.items.filter(x => x.kind === kind)
+      if (items.length) st.kinds.push({ kind, name: items[0].kindName, items })
+    }
+  }
+  return sets
+})
+const setIndex = computed(() => examSets.value.findIndex(st => st.items.some(x => x.idx === bookIndex.value)))
+const currentSet = computed(() => (setIndex.value >= 0 ? examSets.value[setIndex.value] : null))
+
+/** 换一套：尽量落在同一个模块上（正在做听力 Part 2，换过去还是听力 Part 2） */
+function gotoSet(i: number) {
+  const target = examSets.value[i]
+  if (!target) return
+  const here = currentSet.value?.items.find(x => x.idx === bookIndex.value)
+  const same = here && target.items.find(x => x.kind === here.kind && x.no === here.no)
+  gotoBookChapter((same || target.items[0]).idx)
+}
+
+/** 目录里展开着的册（合集书：剑雅19、剑雅20…）。当前这一册自动展开 */
+const openVols = ref(new Set<string>())
+function toggleVol(name: string) {
+  const next = new Set(openVols.value)
+  if (next.has(name)) next.delete(name)
+  else next.add(name)
+  openVols.value = next
+}
+const currentVol = computed(() => seriesOf(article.value?.title || ''))
+
+/** 目录里展开着大纲的章（按标题分层的书）。当前这一章自动展开 */
+const openChapters = ref(new Set<string>())
+function toggleChapterOpen(id: string) {
+  const next = new Set(openChapters.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  openChapters.value = next
+}
+
+/** 目录里展开着的上级标题（键是从顶层到这一层的标题，\u0001 连接）。当前章所在的那几层自动展开 */
+const openPaths = ref(new Set<string>())
+function togglePath(key: string) {
+  const next = new Set(openPaths.value)
+  if (next.has(key)) next.delete(key)
+  else next.add(key)
+  openPaths.value = next
+}
+const currentPathKeys = computed(() => {
+  const p = article.value?.tocPath || []
+  return new Set(p.map((_, k) => p.slice(0, k + 1).join('\u0001')))
+})
+
+/** 目录里展开着的模块（某一套的听力 / 阅读…，键是「套\u0001模块」）。当前这一块自动展开 */
+const openKinds = ref(new Set<string>())
+function toggleKind(key: string) {
+  const next = new Set(openKinds.value)
+  if (next.has(key)) next.delete(key)
+  else next.add(key)
+  openKinds.value = next
+}
+const currentKindKey = computed(() => {
+  const g = partGroup(article.value?.title || '')
+  return g ? `${g.set}\u0001${g.kind}` : ''
+})
+
+/** 目录里展开着的套题。当前这一套自动展开（那个 watch 用到 article，放在它定义之后） */
+const openSets = ref(new Set<string>())
+function toggleSet(name: string) {
+  const next = new Set(openSets.value)
+  if (next.has(name)) next.delete(name)
+  else next.add(name)
+  openSets.value = next
+}
+
+/**
+ * 目录的每一行：在 shownChapters 上补出「属于哪一套、是不是这一套的第一行、现在收没收着」。
+ * 顺序不变。搜索时、编辑时全部展开。
+ */
+const sideRows = computed(() => {
+  const flat = !!chapterSearch.value.trim()
+  const editing = chManage.editing.value
+  // 一本书里有不止一册（剑雅19、剑雅20 合在一起）才多出「册」这一层
+  const multiVol = !flat && new Set(shownChapters.value.map(c => seriesOf(c.title)).filter(Boolean)).size > 1
+  // 从带标题层级的 Word 拆出来的书：按章节的上级标题（Part1 › 必考题）分组，逐层收起
+  const pathOn = !flat && bookChapters.value.some(x => x.tocPath?.length)
+  const keyOf = (path: string[], k: number) => path.slice(0, k + 1).join('\u0001')
+  const closed = (path: string[], upto: number) => !editing && path.slice(0, upto).some((_, j) => !openPaths.value.has(keyOf(path, j)))
+  let prevPath: string[] = []
+  let prev = ''
+  let prevVol = ''
+  let prevKind = ''
+  return shownChapters.value.map(c => {
+    const path = pathOn ? c.tocPath || [] : []
+    const pathHeads: { key: string; title: string; depth: number; open: boolean; hidden: boolean }[] = []
+    let diverged = false
+    path.forEach((t, k) => {
+      if (!diverged && prevPath[k] === t) return
+      diverged = true
+      const key = keyOf(path, k)
+      pathHeads.push({ key, title: t, depth: k, open: editing || openPaths.value.has(key), hidden: closed(path, k) })
+    })
+    prevPath = path
+    const g = examSets.value.length ? partGroup(c.title) : null
+    const set = !flat && g ? g.set : ''
+    const setStart = !!set && set !== prev
+    prev = set
+    const vol = multiVol ? seriesOf(c.title) : ''
+    const volStart = !!vol && vol !== prevVol
+    prevVol = vol
+    // 套题下面再分一层：听力 / 阅读 / 写作 / 口语
+    const kindKey = set && g ? `${set}\u0001${g.kind}` : ''
+    const kindStart = !!kindKey && kindKey !== prevKind
+    prevKind = kindKey
+    return {
+      ...c,
+      vol,
+      volStart,
+      volHidden: !!vol && !editing && !openVols.value.has(vol),
+      setShort: set.replace(/^.*?(?=Test\s*\d)/i, '') || set,
+      set,
+      setStart,
+      short: g?.short || c.title,
+      kind: g?.kind || '',
+      kindKey,
+      kindStart,
+      kindName: g?.kindName || '',
+      kindHidden: !!kindKey && !editing && !openKinds.value.has(kindKey),
+      // 模块那一层已经写了「阅读」，下面只留「Passage 1」
+      kindShort: (g && g.short.replace(new RegExp(`^${g.kindName}\\s*`), '')) || g?.kindName || c.title,
+      hidden: !!set && !editing && !openSets.value.has(set),
+      pathHeads,
+      pathDepth: path.length,
+      pathHidden: closed(path, path.length),
+      // 按标题分层的书：章节和它的大纲是一棵树，每一章都能展开看小标题
+      tree: pathOn,
+      hasOutline: !!c.chapters?.length,
+      open: openChapters.value.has(c.id),
+      outline: editing ? [] : pathOn ? (openChapters.value.has(c.id) ? outlineRowsOf(c) : []) : c.idx === bookIndex.value ? outlineRows.value : []
+    }
+  })
+})
+
+/* ---------- 写作：多篇范文 ---------- */
+const essayList = computed(() => (article.value?.exam ? essaysOf(article.value.exam) : []))
+/** 作文、翻译没有范文（四六级）：题目和自己写的框一栏排开，不留右边一大块空白 */
+const writingSolo = computed(() => article.value?.exam?.type === 'writing' && !essayList.value.length && !article.value.sentences.some(x => x.en.trim()))
+const essayIndex = computed(() => Math.min(essayList.value.length - 1, article.value?.exam?.essayIndex || 0))
+const essayManage = useManageList({})
+async function pickEssay(i: number) {
+  const a = article.value
+  if (!a?.exam || i === essayIndex.value) return
+  await readerStore.saveArticle(switchEssay(a, i))
+}
+async function dropEssay(i: number) {
+  const a = article.value
+  if (!a?.exam) return
+  await readerStore.saveArticle(removeEssay(a, i))
+  if (essayList.value.length <= 1) essayManage.exit()
+}
 
 /**
  * 章节拖动排序：统一用 useManageList（Pointer Events），原生 draggable 在 button 上拖不动。
@@ -1797,14 +3077,18 @@ async function moveChapter(idx: number, delta: number) {
  * 否则会一直挂在那儿，看不出现在到底放没放。
  */
 const audioPlaying = ref(false)
+/** 正在放的是哪一篇（srcOwnerId 不是响应式的，跟着下面的轮询同步一份） */
+const playingOwnerId = ref('')
+/** 目录里🔊标在真正在放的那一章：原来只要有音频在放就标在眼前这一章上 */
 const playingChapterIdx = computed(() =>
-  audioPlaying.value && bookIndex.value >= 0 ? bookIndex.value : -1
+  audioPlaying.value && playingOwnerId.value ? bookChapters.value.findIndex(c => c.id === playingOwnerId.value) : -1
 )
 
 onMounted(() => {
   const tick = setInterval(() => {
     const el = audioEl.value
     audioPlaying.value = !!el && !el.paused && !el.ended && el.currentTime > 0
+    playingOwnerId.value = srcOwnerId || article.value?.id || ''
   }, 500)
   onBeforeUnmount(() => clearInterval(tick))
 })
@@ -1873,17 +3157,26 @@ async function confirmBatchAudio() {
   audioPairs.value = []
   if (!list.length) return
 
-  const { saveArticleAudioBlob } = await import('@/shared/core/audioAlign')
   const { extractAudioFromVideo } = await import('@/shared/core/videoAudio')
   const { decodeTo16k } = await import('@/shared/core/w2v2Aligner')
   const { startAlignJob } = await import('@/shared/core/alignJob')
 
   let ok = 0
+  const cetDone = new Set<string>()
   for (const item of list) {
     try {
       const isVideo = /^video\//.test(item.file.type)
+      // 六级听力：下载来的是一整套的音频，不挂到配上的那一节，按 Section 拆开（2026-12-02）
+      const cg = cetGroup(item.chapter.title)
+      if (cg?.kind === 'listening') {
+        if (cetDone.has(cg.key)) continue
+        cetDone.add(cg.key)
+        const blob = isVideo ? (await extractAudioFromVideo(item.file)).blob : item.file
+        if (await splitCetAudio(cg.key, blob, item.file.name)) ok++
+        continue
+      }
       const blob = isVideo ? (await extractAudioFromVideo(item.file)).blob : item.file
-      await saveArticleAudioBlob(item.chapter.id, blob, item.file.name)
+      await storeArticleAudio(item.chapter.id, blob, item.file.name)
       const pcm = await decodeTo16k(blob)
       startAlignJob(item.chapter.id, pcm, item.chapter.title)
       ok++
@@ -1892,6 +3185,30 @@ async function confirmBatchAudio() {
     }
   }
   batchMessage.value = `已导入 ${ok} 个音频并排进对轴队列，进度看右下角`
+}
+
+/**
+ * 一本书拖到另一本书上：合成一本。
+ * 源书的章节（连同每章的笔记）接到目标书后面，套题章节按 册 → Test → 部分 排好，源书删掉。
+ */
+async function mergeBookInto(src: Article, target: Article) {
+  const srcIds = (src.chapterIds || []).filter(id => readerStore.articles.some(x => x.id === id))
+  if (!confirm(`把《${src.title}》的 ${srcIds.length} 章并进《${target.title}》？合并后《${src.title}》这本书会删掉（章节都在）。`)) return
+  const noteById = new Map<string, string>()
+  for (const b of [target, src]) (b.chapterIds || []).forEach((id, k) => { const n = b.chapterNotes?.[k]; if (n) noteById.set(id, n) })
+  let ids = [...new Set([...(target.chapterIds || []), ...srcIds])]
+  const byId = new Map(readerStore.articles.map(x => [x.id, x]))
+  if (ids.every(id => seriesOf(byId.get(id)?.title || ''))) {
+    ids = ids.sort((x, y) => partOrder(byId.get(x)!.title) - partOrder(byId.get(y)!.title))
+  }
+  const chapterNotes = ids.map(id => noteById.get(id) || '')
+  await readerStore.saveArticle({ ...target, chapterIds: ids, chapterNotes })
+  for (const id of srcIds) {
+    const a = readerStore.articles.find(x => x.id === id)
+    if (a) await attachArticleToBook(target, a)
+  }
+  await readerStore.deleteArticle(src.id)
+  batchMessage.value = `《${src.title}》已并进《${target.title}》，现在共 ${ids.length} 章`
 }
 
 /**
@@ -1967,7 +3284,66 @@ async function gotoBookChapter(i: number) {
   if (i < 0 || i >= list.length) return
   const b = currentBook.value
   if (b) await readerStore.saveArticle({ ...b, lastLearnIndex: i })
+  // 点上一章 / 下一章：直接放新这一章的音频（从文章列表点开别的文章只是看，不换音频）
   openArticle(list[i].id)
+  await nextTick()
+  claimAudio()
+  void autoplayWhenReady(list[i].id)
+}
+
+/**
+ * 悬浮球上的「上一篇 / 下一篇」：以正在放的那篇为准（不是眼前看的这篇）。
+ * 在书里就按章节走，不在书里就按文章列表的顺序走；换过去直接放。
+ */
+/** 歌单里放过的顺序（乱序时「上一篇」按这个往回退） */
+const playHistory: string[] = []
+
+async function stepPlayingArticle(d: number) {
+  // 一本书就是一个歌单：以正在放的那篇所在的书为准。顺序：按章节；乱序：从这一轮没放过的里随机挑，上一篇按放过的顺序退回去
+  const curId = srcOwnerId || article.value?.id || ''
+  const cur = readerStore.articles.find(x => x.id === curId)
+  if (!cur) return
+  let list: Article[]
+  if (cur.partOfBook) {
+    const book = readerStore.articles.find(x => x.id === cur.partOfBook)
+    const byId = new Map(readerStore.articles.map(x => [x.id, x]))
+    list = (book?.chapterIds || []).map(id => byId.get(id)).filter(Boolean) as Article[]
+  } else {
+    list = readerStore.articles.filter(x => !x.isBook && !x.partOfBook)
+  }
+  const here = list.findIndex(x => x.id === curId)
+  let next: Article | undefined
+  if (loopMode.value === 'shuffle' && list.length > 1) {
+    if (d < 0) {
+      while (playHistory.length && playHistory[playHistory.length - 1] === curId) playHistory.pop()
+      const back = playHistory.pop()
+      next = back ? list.find(x => x.id === back) : undefined
+    } else {
+      const ids = new Set(list.map(x => x.id))
+      shuffleBag = shuffleBag.filter(id => ids.has(id) && id !== curId)
+      if (!shuffleBag.length) shuffleBag = list.filter(x => x.id !== curId).map(x => x.id)
+      const pick = shuffleBag[Math.floor(Math.random() * shuffleBag.length)]
+      shuffleBag = shuffleBag.filter(id => id !== pick)
+      next = list.find(x => x.id === pick)
+    }
+  } else {
+    // 顺序：到最后一篇再「下一篇」就回到第一篇，第一篇再「上一篇」到最后一篇，不提示
+    next = list[((here + d) % list.length + list.length) % list.length]
+  }
+  if (!next) { subMessage.value = d > 0 ? '已经是最后一篇' : '已经是第一篇'; mlToastSafe(subMessage.value); return }
+  if (d > 0) playHistory.push(curId)
+  if (cur.partOfBook) {
+    const book = readerStore.articles.find(x => x.id === cur.partOfBook)
+    const k2 = list.findIndex(x => x.id === next!.id)
+    if (book) await readerStore.saveArticle({ ...book, lastLearnIndex: k2 })
+  }
+  openArticle(next.id)
+  await nextTick()
+  claimAudio()
+  void autoplayWhenReady(next.id)
+}
+function mlToastSafe(msg: string) {
+  try { (window as any).mlToast?.(msg) } catch { /* 没有全局提示就算了 */ }
 }
 const showMergeDialog = ref(false)
 const mergeName = ref('')
@@ -2182,8 +3558,10 @@ function onRowClick(id: string, e: MouseEvent) {
 }
 
 const listCollapsed = ref(localStorage.getItem('lb-reader-list-collapsed') === '1')
-const tocFolded = ref(localStorage.getItem('lb-reader-toc-folded') === '1')
-watch(tocFolded, v => localStorage.setItem('lb-reader-toc-folded', v ? '1' : '0'))
+/** 导航栏里的目录槽要等整页挂上去才找得到 */
+const tocReady = ref(false)
+onMounted(() => { tocReady.value = true })
+onBeforeUnmount(() => { navToc.has = false })
 const activeChapter = ref<number | null>(null)
 watch(listCollapsed, v => localStorage.setItem('lb-reader-list-collapsed', v ? '1' : '0'))
 
@@ -2402,29 +3780,77 @@ async function doBatchMove() {
 }
 
 async function doBatchDelete() {
-  await readerStore.deleteArticles([...selectedIds.value])
+  const ids = [...selectedIds.value]
+  if (!ids.length) return
+  const books = ids.filter(id => readerStore.articles.find(x => x.id === id)?.isBook).length
+  const all = withChapters(ids)
+  const ok = await askConfirm(`删除选中的 ${ids.length} 项？`, `${books ? `其中 ${books} 本书，连同书里的章共 ${all.length} 篇 · ` : ''}回收站可恢复`)
+  if (!ok) return
+  await readerStore.deleteArticles(all)
   selectedIds.value = new Set()
 }
 
-function exportOne(a: any) {
-  const doc = {
-    kind: 'languagebridge-article',
-    version: 1,
-    exportedAt: new Date().toISOString(),
-    title: a.title,
-    sentences: a.sentences,
-    chapters: a.chapters || [],
-    notes: a.notes,
-    chapterNotes: a.chapterNotes || [],
-    marks: a.marks || [],
-    source: a.source
+/**
+ * 导出：一本书连同所有章节、每章的音频、对轴、划线、笔记、题目答案打成一个 zip；
+ * 单篇也一样带上音频。导出的 zip 拖回「导入」就能原样恢复。
+ */
+async function exportOne(a: any) {
+  const { buildPackage } = await import('@/shared/core/bookPackage')
+  const byId = new Map(readerStore.articles.map(x => [x.id, x]))
+  const chapters = a.isBook ? (a.chapterIds || []).map((id: string) => byId.get(id)).filter(Boolean) : [a]
+  batchMessage.value = `正在打包《${a.title}》…`
+  try {
+    const r = await buildPackage({
+      book: a.isBook ? a : undefined,
+      articles: chapters,
+      audioOf: async (x: any) => {
+        if (x.audioUrl) {
+          const res = await fetch(x.audioUrl)
+          return res.ok ? await res.blob() : null
+        }
+        const got = await getArticleAudio(x.id, false)
+        return got.kind === 'ok' ? got.file : null
+      }
+    })
+    const blob = new Blob([r.zip], { type: 'application/zip' })
+    const link = document.createElement('a')
+    link.href = URL.createObjectURL(blob)
+    link.download = `${String(a.title || 'article').replace(/[\\/:*?"<>|]/g, '_')}.zip`
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(link.href), 5000)
+    batchMessage.value = `已导出《${a.title}》：${chapters.length} 篇、${r.audioCount} 个音频` +
+      (r.missingAudio.length ? `。这几篇的音频没取到（还没存进项目）：${r.missingAudio.join('、')}` : '')
+  } catch (e) {
+    batchMessage.value = `导出失败：${e instanceof Error ? e.message : String(e)}`
   }
-  const blob = new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' })
-  const link = document.createElement('a')
-  link.href = URL.createObjectURL(blob)
-  link.download = `${String(a.title || 'article').replace(/[\\/:*?"<>|]/g, '_')}.json`
-  link.click()
-  URL.revokeObjectURL(link.href)
+}
+
+/** 导回 exportOne 打的包：文章原样写回，音频重新存进项目 */
+async function importPackageFile(file: File): Promise<number> {
+  const { unpackPackage } = await import('@/shared/core/bookPackage')
+  const pkg = unpackPackage(new Uint8Array(await file.arrayBuffer()))
+  const taken = new Set(readerStore.articles.map(x => x.id))
+  const newId = (old: string) => taken.has(old) ? `art-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` : old
+  const ids: string[] = []
+  for (const u of pkg.articles) {
+    const rec = { ...u.record, id: newId(u.record.id), groupId: pasteGroupId.value || u.record.groupId }
+    taken.add(rec.id)
+    if (u.audio) {
+      const url = await uploadArticleAudio(u.audio, rec.audioFileName || u.audioName || 'audio.mp3')
+      if (url) rec.audioUrl = url
+    }
+    await readerStore.saveArticle(rec)
+    ids.push(rec.id)
+  }
+  if (pkg.book) {
+    const book = { ...pkg.book, id: taken.has(pkg.book.id) ? 'bk-' + Date.now().toString(36) : pkg.book.id, chapterIds: ids, groupId: pasteGroupId.value || pkg.book.groupId }
+    await readerStore.saveArticle(book)
+    for (const id of ids) {
+      const x = readerStore.articles.find(y => y.id === id)
+      if (x) await readerStore.saveArticle({ ...x, partOfBook: book.id, groupId: book.groupId })
+    }
+  }
+  return ids.length
 }
 
 const restoringFromBackend = ref(false)
@@ -2451,8 +3877,40 @@ async function doRestoreFromBackend() {
 
 const allSelectedTidied = computed(() => {
   const sel = readerStore.articles.filter(a => selectedIds.value.has(a.id))
-  return sel.length > 0 && sel.every(a => !a.needsCleanup)
+  return sel.length > 0 && sel.every(a => !articlePending(a))
 })
+
+/**
+ * 这一篇 / 这本书还有没整理的部分吗。
+ * 书原来一律显示「重新整理」，点下去每一章从头重跑（已经整理好、改过的章也跟着重来）。
+ * 现在：书里还有没整理的章 → 「整理」，只跑那几章；全都整理过 → 「重新整理」，点了先问。
+ */
+function chapterPending(a?: Article): boolean {
+  if (!a) return false
+  return !!a.needsCleanup || chapterNeedsTidy(a)
+}
+function bookPendingIds(book: Article): string[] {
+  const byId = new Map(readerStore.articles.map(x => [x.id, x]))
+  return (book.chapterIds || []).filter(id => chapterPending(byId.get(id)))
+}
+/**
+ * 试题只缺一部分（题目 / 正文译文、能判断的题的答案和解析）：整理只补缺的，不重排正文、不重修英文（2026-12-02）。
+ * 原来不管缺什么，单篇「整理」都从修英文、重新断句跑一遍。
+ */
+function examGapOnly(a: Article): boolean {
+  return !!a.exam && !a.isBook && !a.needsCleanup && chapterNeedsTidy(a)
+}
+function articlePending(a: Article): boolean {
+  return a.isBook ? bookPendingIds(a).length > 0 : !!a.needsCleanup || examGapOnly(a)
+}
+function cleanState(a: Article): { label: string; title: string } {
+  if (!a.isBook && examGapOnly(a)) return { label: '整理', title: '补全' }
+  if (!a.isBook) return a.needsCleanup ? { label: '整理', title: 'AI 整理' } : { label: '重新整理', title: '重新整理' }
+  const n = bookPendingIds(a).length
+  if (n) return { label: '整理', title: `整理没整理过的 ${n} 章` }
+  // 真题书的整理只补缺的，全都整理过时点了也不会做事
+  return isExamBook(a) ? { label: '已整理', title: '每一章都整理过了' } : { label: '重新整理', title: '每一章重新整理' }
+}
 const batchCleanLabel = computed(() => (allSelectedTidied.value ? '重新整理' : '批量AI整理'))
 
 const cleaningOneId = ref('')
@@ -2494,9 +3952,13 @@ const cleanPct = computed(() => {
  * 所以长篇书籍点整理没反应。
  */
 async function cleanupBook(book: Article) {
-  const ids = book.chapterIds || []
-  if (!ids.length) return
+  const all = book.chapterIds || []
+  if (!all.length) return
   if (cleaningOneId.value) return
+  // 有没整理的章就只整理那几章；全都整理过才是「重新整理」，整本重跑之前先问一句
+  const pending = bookPendingIds(book)
+  if (!pending.length && !confirm(`《${book.title}》${all.length} 章都整理过了，全部重新整理？`)) return
+  const ids = pending.length ? pending : all
 
   const byId = new Map(readerStore.articles.map(x => [x.id, x]))
   let done = 0
@@ -2506,13 +3968,21 @@ async function cleanupBook(book: Article) {
     if (!ch) continue
     done++
     batchCleanProgress.value = `第 ${done}/${ids.length} 章`
+    // 整理过、只是缺几句中文 / 题目中文的章：只补缺的，不走整套整理（那条路会先改英文、再重翻）
+    if (pending.length && !ch.needsCleanup && !ch.exam?.part) {
+      try { await translateChapter(id) } catch (e) {
+        batchMessage.value = `《${ch.title}》补译文失败：${e instanceof Error ? e.message : e}`
+        break
+      }
+      continue
+    }
     await cleanupOne(ch)
     // cleanupOne 内部出错会写 batchMessage，这里不吞掉，让用户看到是哪一章
     if (batchMessage.value.includes('失败') || batchMessage.value.includes('中断')) break
   }
   batchCleanProgress.value = ''
   if (!batchMessage.value.includes('失败') && !batchMessage.value.includes('中断')) {
-    batchMessage.value = `《${book.title}》${ids.length} 章全部整理完成`
+    batchMessage.value = pending.length ? `《${book.title}》整理了 ${ids.length} 章` : `《${book.title}》${ids.length} 章重新整理完成`
   }
 }
 
@@ -2749,7 +4219,7 @@ async function onDrop(target: Article) {
 
   // 收进书里当新章节
   if (mode === 'into' && target.isBook) {
-    if (src.isBook) { batchMessage.value = '书不能放进另一本书里'; return }
+    if (src.isBook) { await mergeBookInto(src, target); return }
     const ids = [...(target.chapterIds || [])]
     if (!ids.includes(src.id)) ids.push(src.id)
     await readerStore.saveArticle({ ...target, chapterIds: ids })
@@ -2805,9 +4275,52 @@ function reanchorMarks(marks: Article['marks'], sentences: { en: string; zh: str
   })
 }
 
+/** 整理一篇；试题整理完正文后，能判断的题顺手跑出答案和解析 */
 async function cleanupOne(a: Article, force = false) {
+  if (!force && examGapOnly(a)) { await fillExamGaps(a.id); return }
+  await cleanupArticle(a, force)
+  const cur = readerStore.articles.find(x => x.id === a.id)
+  if (!cur?.exam || cur.exam.src === 'book' || cur.isBook || cancelCleanup.value) return
+  try {
+    const got = await explainArticle(cur.id)
+    if (got) batchMessage.value = `《${cur.title}》已生成 ${got} 题解析`
+  } catch (e) {
+    console.warn('[试题] AI 解析失败：', e)
+  }
+}
+/** 试题只补缺的：题目、正文的译文，能判断的题的答案、解析、出处。已有的一样不动 */
+async function fillExamGaps(id: string): Promise<{ explained: number }> {
+  const a = readerStore.articles.find(x => x.id === id)
+  if (!a?.exam) return { explained: 0 }
+  let explained = 0
+  await runTask({ id: `fill:${id}`, kind: '整理', subject: a.title }, async ({ progress }) => {
+    progress('译文', 0.1)
+    await translateChapter(id)
+    progress('解析', 0.5)
+    explained = await explainArticle(id)
+    return explained ? `${explained} 题解析` : '完成'
+  })
+  return { explained }
+}
+async function cleanupArticle(a: Article, force = false) {
   if (cleaningOneId.value) return
   cancelCleanup.value = false
+  // 整本真题：先拆成一本书；已经是真题书的走真题的整理（版面 + 译文），不走通用的文章整理
+  if (await splitWholeBook(a)) return
+  if (isExamBook(a)) { await tidyBook(a.id); return }
+  // 真题里的一章：整理题目版面，再补译文
+  if (a.exam?.src === 'book') {
+    try {
+      const rejected = a.exam.part ? await tidyExamArticle(a.id) : ''
+      await translateChapter(a.id)
+      const got = await explainArticle(a.id)
+      if (got) toast(`已生成 ${got} 题解析`, 'ok')
+      if (rejected) toast(`未采用：${rejected}`, 'error')
+    } catch (e) {
+      toast(e instanceof Error ? e.message : '整理失败', 'error')
+    }
+    return
+  }
   // 书是章节的容器，没有自己的句子，得逐章处理
   if (a.isBook) { await cleanupBook(a); return }
   cleaningOneId.value = a.id
@@ -3212,7 +4725,7 @@ async function runBatchCleanup(force = false) {
   const selected = readerStore.articles.filter(a => selectedIds.value.has(a.id))
   const needsAny = force
     ? selected
-    : selected.filter(a => a.needsCleanup || a.sentences.some(s => !s.zh))
+    : selected.filter(a => a.needsCleanup || a.sentences.some(s => !s.zh) || examGapOnly(a) || (isExamBook(a) && bookPendingIds(a).length > 0))
   if (!needsAny.length) {
     batchCleanProgress.value = ''
     batchMessage.value = `选中的 ${selected.length} 篇文章都已经整理+翻译完了，没有需要处理的`
@@ -3222,6 +4735,7 @@ async function runBatchCleanup(force = false) {
   let done = 0
   let cleanedCount = 0
   let translatedCount = 0
+  let explainedCount = 0
   const failedTitles: string[] = []
   for (const a0 of needsAny) {
     if (cancelCleanup.value) break
@@ -3229,6 +4743,17 @@ async function runBatchCleanup(force = false) {
     cleaningOneId.value = a0.id
     cleanupProgress.value = ''
     try {
+      /*
+       * 试题、真题书只补缺的（译文、答案、解析），不走下面的重排 ——
+       * 试题的 rawEnglish 连着题目，拿去重排会把题目混进正文（2026-12-02）。
+       */
+      if (isExamBook(a0)) { await tidyBook(a0.id); continue }
+      if (a0.exam) {
+        const r = await fillExamGaps(a0.id)
+        if (r.explained) explainedCount++
+        translatedCount++
+        continue
+      }
       let a = a0
       if (force || a.needsCleanup) {
         const raw = a.rawEnglish || a.sentences.map(x => x.en).join(' ')
@@ -3275,7 +4800,7 @@ async function runBatchCleanup(force = false) {
   }
   batchCleaning.value = false
   batchMessage.value =
-    `批量处理完成：整理了 ${cleanedCount} 篇、翻译了 ${translatedCount} 篇` +
+    `批量处理完成：整理了 ${cleanedCount} 篇、翻译了 ${translatedCount} 篇${explainedCount ? `、补解析 ${explainedCount} 篇` : ''}` +
     `（选中 ${selected.length} 篇，其中 ${selected.length - needsAny.length} 篇本来就是完整的）` +
     (failedTitles.length ? `\n${failedTitles.length} 篇失败：\n${failedTitles.slice(0, 5).join('\n')}` : '')
   selectedIds.value = new Set()
@@ -3300,14 +4825,411 @@ const needsTranslation = computed(() => article.value?.sentences.some(s => !s.zh
 
 type Layout = 'bilingual' | 'split' | 'sentence'
 const layout = ref<Layout>((localStorage.getItem('lb-reader-layout') as Layout) || 'sentence')
+/** 听力试题：看题目还是看原文 */
+const listenView = ref<'q' | 't' | 'both'>('q')
+/** 题目 / 原文 / 对照：在跟读、听写这些模式里切回题目，同时回到阅读模式（题目只在阅读模式里显示） */
+function showListenView(v: 'q' | 't' | 'both') {
+  if (v === 'both' && !hasScript.value) return
+  listenView.value = v
+  if (v !== 't' && viewSubMode.value !== 'read') viewSubMode.value = 'read'
+  // 原文就是精听（2026-12-02）：对过轴的直接进精听，点哪句放哪句；切进来不自动开放，等用户点
+  if (v === 't' && alignedCount.value > 0 && viewSubMode.value !== 'shadow') {
+    shadowNoAutoplay = true
+    viewSubMode.value = 'shadow'
+  }
+}
+
+/*
+ * 对照（和没对过轴时的原文）里点哪句放哪句（2026-12-02）：
+ * 句首一个播放钮，点句子空白处也行；点单词照旧查词。放的时候这一句标出来、跟着滚。
+ * 不走精听的跟读录音（那是精听里的开关），只是从这句连着往下放。
+ */
+function rowPlayable(s: { audioStart?: number }): boolean {
+  return isListeningExam.value && s.audioStart != null
+}
+function rowPlaying(i: number): boolean {
+  return isListeningExam.value && continuousOn.value && playingIdx.value === i
+}
+function playRow(i: number) {
+  if (rowPlaying(i)) { stopContinuous(); return }
+  continuousOn.value = true
+  playFrom(i)
+}
+function onListenRowClick(e: MouseEvent, i: number) {
+  const s = article.value?.sentences[i]
+  if (!s || !rowPlayable(s)) return
+  const t = e.target as HTMLElement
+  // 点在单词、划线、Q 标签、按钮上：交给它们自己（查词、看题）
+  if (t.closest('span, button, a, input, .q-tags')) return
+  playRow(i)
+}
+/** 听力有没有原文：没有就不能对照 */
+const hasScript = computed(() => !!article.value?.sentences.some(x => x.en.trim()))
+/** 套题顶栏在：题目 / 原文 放顶栏，正文上面那组不再重复 */
+const viewInTopBar = computed(() => !!(pageActive.value && tocReady.value && currentSet.value))
+/** 页面是否在前台（keep-alive 切走时为 false：侧栏目录收起，音频照常播） */
+const pageActive = ref(true)
+onActivated(() => { pageActive.value = true })
+onDeactivated(() => {
+  pageActive.value = false
+  // keep-alive 切走时 onBeforeUnmount 不会跑：笔记照样存一次，顶栏标题、快捷操作照样收起
+  saveNotes()
+  flushRecallDrafts()
+  clearArticleQuickActions()
+  readingArticleTitle.value = null
+  sidePanelOpen.value = false
+})
+onActivated(() => {
+  readingArticleTitle.value = article.value?.title || null
+  setArticleQuickActions(articleQuickActionsComputed.value)
+})
+/** 正在看题目（听力的「题目」页，或者只有题目、没有正文的试题） */
+const onQuestionsView = computed(() => {
+  const a = article.value
+  if (!a?.exam?.groups?.length) return false
+  return (isListeningExam.value && listenView.value === 'q') || !a.sentences.some(x => x.en.trim())
+})
+const isListeningExam = computed(() => article.value?.exam?.type === 'listening')
+watch(() => article.value?.id, () => { listenView.value = 'q' })
+// 套题章节自动归位：一部分一部分加进书里的，按「册 → 套 → 模块 → 序号」排到该在的地方
+watch(
+  () => bookChapters.value.map(c => `${c.id}\u0001${c.title}`).join('\u0002'),
+  async () => {
+    const book = currentBook.value
+    if (!book || !examSets.value.length) return
+    const ids = sortSetChapters(bookChapters.value)
+    if (ids.join() === (book.chapterIds || []).join() || ids.length !== (book.chapterIds || []).length) return
+    await readerStore.saveArticle({ ...book, chapterIds: ids })
+  }
+)
+// 有书的目录或章节目录时，导航栏多出「目录」那一面；换了一本书就翻到目录
+watch(
+  () => (article.value ? (currentBook.value && bookChapters.value.length > 1 ? currentBook.value.id : article.value.chapters?.length ? article.value.id : '') : ''),
+  id => { navToc.has = !!id; if (id) navToc.show = true },
+  { immediate: true }
+)
+watch(currentVol, v => {
+  if (v && !openVols.value.has(v)) openVols.value = new Set([...openVols.value, v])
+}, { immediate: true })
+watch(() => article.value?.id, id => {
+  if (id && !openChapters.value.has(id)) openChapters.value = new Set([...openChapters.value, id])
+}, { immediate: true })
+watch(currentPathKeys, keys => {
+  if ([...keys].every(k => openPaths.value.has(k))) return
+  openPaths.value = new Set([...openPaths.value, ...keys])
+}, { immediate: true })
+watch(() => currentSet.value?.name, name => {
+  if (name && !openSets.value.has(name)) openSets.value = new Set([...openSets.value, name])
+}, { immediate: true })
+watch(currentKindKey, key => {
+  if (key && !openKinds.value.has(key)) openKinds.value = new Set([...openKinds.value, key])
+}, { immediate: true })
 watch(layout, v => { if (!article.value?.exam) localStorage.setItem('lb-reader-layout', v) })
 const layouts: { label: string; value: Layout }[] = [
   { label: '双语对照', value: 'bilingual' },
   { label: '左右分栏', value: 'split' },
   { label: '单句对照', value: 'sentence' }
 ]
-const showEnglish = ref(true)
-const showChinese = ref(true)
+/** 中英显示放在 shared/core/readingLang：悬浮球上的拨杆改的是同一份 */
+const showEnglish = toRef(readingLang, 'en')
+const showChinese = toRef(readingLang, 'zh')
+watch(() => !!article.value && pageActive.value, v => { readingLang.active = v }, { immediate: true })
+
+/* ---------- 默写：词伙这类句子，关掉英文就是输入框，打开英文自动批改 ---------- */
+/** 这一篇里能默写的句子（试题不算：试题有自己的作答） */
+const recallSet = computed(() => {
+  const a = article.value
+  return a && !a.exam ? recallIndexes(a.sentences) : new Set<number>()
+})
+/** 自己写的：句号 → 英文。随文章存（article.recallDrafts），换文章前先落盘 */
+const recallDrafts = ref<Record<number, string>>({})
+let recallTimer: ReturnType<typeof setTimeout> | null = null
+let recallOwner = ''
+function flushRecallDrafts() {
+  if (recallTimer) { clearTimeout(recallTimer); recallTimer = null }
+  const a = readerStore.articles.find(x => x.id === recallOwner)
+  if (!a) return
+  const clean = Object.fromEntries(Object.entries(recallDrafts.value).filter(([, v]) => v.trim()))
+  if (JSON.stringify(clean) === JSON.stringify(a.recallDrafts || {})) return
+  readerStore.saveArticle({ ...a, recallDrafts: clean })
+}
+watch(() => article.value?.id, id => {
+  flushRecallDrafts()
+  recallOwner = id || ''
+  recallDrafts.value = { ...(article.value?.recallDrafts || {}) }
+}, { immediate: true })
+function setRecallDraft(i: number, v: string) {
+  recallDrafts.value = { ...recallDrafts.value, [i]: v }
+  if (recallTimer) clearTimeout(recallTimer)
+  recallTimer = setTimeout(flushRecallDrafts, 600)
+}
+/** 写过的逐条判分 */
+const recallJudged = computed(() => {
+  const a = article.value
+  const out: { i: number; zh: string; answer: string; typed: string; state: 'ok' | 'close' | 'wrong' }[] = []
+  if (!a) return out
+  for (const i of recallSet.value) {
+    const typed = (recallDrafts.value[i] || '').trim()
+    if (!typed) continue
+    const r = judgeRecall(a.sentences[i].en, typed)
+    out.push({ i, zh: a.sentences[i].zh, answer: a.sentences[i].en, typed, state: r.ok ? 'ok' : r.close ? 'close' : 'wrong' })
+  }
+  return out
+})
+const recallStats = computed(() => {
+  const j = recallJudged.value
+  return {
+    total: recallSet.value.size,
+    done: j.length,
+    ok: j.filter(x => x.state === 'ok').length,
+    close: j.filter(x => x.state === 'close').length,
+    wrong: j.filter(x => x.state === 'wrong').length
+  }
+})
+/**
+ * 悬浮球上的「清空」只清正在看的那一小节（目录里高亮的那个小标题，到下一个同级小标题为止）；
+ * 没有大纲的文章就是整篇。正文顶上统计条的「清空」挨着整篇的统计，清整篇。
+ */
+const currentRecallRange = computed<[number, number, string]>(() => {
+  const a = article.value
+  const si = activeChapter.value
+  // 有层级大纲的才按小节（leveledOutline 定义在后面，这里 immediate 的 watch 会先跑，直接判断）
+  if (!a || si == null || !a.chapters?.some(c => c.level)) return [0, a?.sentences.length || 0, '']
+  const [from, to] = sectionRange(a, si)
+  return [from, to, a.chapters?.find(c => c.sentenceIndex === si)?.title || '']
+})
+const sectionRecallDone = computed(() => {
+  const [from, to] = currentRecallRange.value
+  return recallJudged.value.filter(x => x.i >= from && x.i < to).length
+})
+/** 正在看的这一节写过就清这一节；这一节没写过（已经翻到下一节了）就清整篇，确认框写明是哪个 */
+function clearSectionRecall() {
+  if (!sectionRecallDone.value) { clearAllRecall(); return }
+  const [from, to, title] = currentRecallRange.value
+  if (!confirm(title ? `清空「${title}」的默写？` : '清空默写？')) return
+  const next = { ...recallDrafts.value }
+  for (const k of Object.keys(next)) if (+k >= from && +k < to) delete next[+k]
+  recallDrafts.value = next
+  flushRecallDrafts()
+}
+// 橡皮擦：这篇写过就一直在（原来只在当前这一节写过才出现，翻到下一节就不见了）
+watch(() => [recallStats.value.done, sectionRecallDone.value, currentRecallRange.value[2]] as const, ([all, sec, title]) => {
+  readingRecall.done = all
+  readingRecall.label = sec && title ? `清空「${title}」的默写` : '清空整篇的默写'
+}, { immediate: true })
+readingRecall.clear = () => clearSectionRecall()
+
+/** 重写错的：错的和拼错的清掉，关掉英文接着写 */
+function clearWrongRecall() {
+  const next = { ...recallDrafts.value }
+  for (const x of recallJudged.value) if (x.state !== 'ok') delete next[x.i]
+  recallDrafts.value = next
+  flushRecallDrafts()
+  showEnglish.value = false
+  showChinese.value = true
+}
+function clearAllRecall() {
+  if (!confirm('清空整篇的默写？')) return
+  recallDrafts.value = {}
+  flushRecallDrafts()
+}
+/**
+ * 给 AI 助手的默写结果：中文、自己写的、标准答案、判定都给全，它才能真的批改、讲错因。
+ * 只在英文打开（已经核对过）时报，没核对之前不剧透。
+ */
+const recallReport = computed(() => {
+  if (!showEnglish.value || !recallJudged.value.length) return ''
+  const st = recallStats.value
+  const NAME = { ok: '对', close: '拼写错', wrong: '错' }
+  const wrong = recallJudged.value.filter(x => x.state !== 'ok')
+  const lines = wrong.slice(0, 40).map(x => `「${x.zh}」我写：${x.typed} ｜ 答案：${x.answer} ｜ ${NAME[x.state]}`)
+  return `默写（看中文写英文）：写了 ${st.done}/${st.total} 条，对 ${st.ok}、拼写错 ${st.close}、错 ${st.wrong}` +
+    (lines.length ? `。没写对的：\n${lines.join('\n')}${wrong.length > 40 ? `\n……另有 ${wrong.length - 40} 条` : ''}` : '')
+})
+
+/**
+ * 按新规则补认已导入文章里的词伙（「a / b(中文)」「代替 x：英文」这类以前认不出的），不用重新导入。
+ * 只对从带标题层级的 Word 拆出来的（有章内小标题或 tocPath）；书里的一章就整本一起升级（造句会用到别的章的词伙）。
+ * 一行变一行，句号不动，划线、笔记、默写草稿不受影响。
+ */
+const upgradedIds = new Set<string>()
+async function upgradeOutlineArticles() {
+  const a = article.value
+  if (!a || a.exam) return
+  const book = a.partOfBook ? readerStore.articles.find(x => x.id === a.partOfBook) : null
+  const ids = book?.chapterIds?.length ? book.chapterIds : [a.id]
+  for (const id of ids) {
+    if (upgradedIds.has(id)) continue
+    upgradedIds.add(id)
+    const x = readerStore.articles.find(y => y.id === id)
+    if (!x || x.exam || !(x.tocPath?.length || x.sentences.some(s => s.head))) continue
+    const up = upgradeSentences(x.sentences)
+    if (up) await readerStore.saveArticle({ ...x, sentences: up })
+  }
+  await restructureOutlineArticles(ids)
+}
+
+/**
+ * 会挪句号的重排（范文中文并回各句、配错的词伙拆开，见 restructureSentences），
+ * 挪完把按句号存的东西一起挪：划线、默写、大纲、书签、题库、笔记链接、造句勾的小标题、范文默写草稿。
+ * 有音频的文章不动（句子上挂着音频时间轴）。
+ */
+async function restructureOutlineArticles(ids: string[]) {
+  // 打开文章时由 watch 调起：等这一轮初始化完（笔记、默写草稿这些变量在文件后面才声明）
+  await nextTick()
+  const maps = new Map<string, RowMap>()
+  for (const id of ids) {
+    const x = readerStore.articles.find(y => y.id === id)
+    if (!x || x.exam || x.audioFileName || x.audioUrl || !(x.tocPath?.length || x.sentences.some(s => s.head))) continue
+    if (x.sentences.some(s => s.audioStart != null)) continue
+    const re = restructureSentences(x.sentences)
+    if (!re) continue
+    maps.set(id, re.map)
+    if (id === recallOwner) flushRecallDrafts()
+    const cur = readerStore.articles.find(y => y.id === id)!
+    await readerStore.saveArticle({ ...remapArticle(cur, re.sentences, re.map), notes: remapNoteHtml(cur.notes || '', id, re.map, true), ...(cur.chapterNotes ? { chapterNotes: cur.chapterNotes.map(h => remapNoteHtml(h || '', id, re.map, true)) } : {}) })
+  }
+  if (!maps.size) return
+  const a = article.value
+  const book = a?.partOfBook ? readerStore.articles.find(x => x.id === a.partOfBook) || null : null
+  await remapStoredRefs(ids, maps, book, book?.id || a?.id || '')
+}
+
+/**
+ * 句号挪过以后（重排、再导入时插了新行），别处按句号存的跟着挪：别的章题库里的词伙位置、书上每章的笔记页、
+ * 本机存的造句勾选和范文默写草稿、正文答案的收起状态；正在看的这一篇刷新编辑器里的笔记和默写。
+ * 每一章自己身上的（划线、默写、大纲、书签、本章笔记）由调用方用 remapArticle 挪好再存。
+ */
+async function remapStoredRefs(ids: string[], maps: Map<string, RowMap>, bookIn: Article | null, bookKey: string) {
+  if (!maps.size) return
+  // 别的章：题库里指向挪过的章的词伙位置
+  for (const id of ids) {
+    const x = readerStore.articles.find(y => y.id === id)
+    if (!x?.makeBank?.length) continue
+    let bank = x.makeBank
+    for (const [aid, map] of maps) if (aid !== id) bank = remapMakeBankRefs(bank, aid, map)!
+    if (bank !== x.makeBank) await readerStore.saveArticle({ ...x, makeBank: bank })
+  }
+  // 书上的笔记：第 k 页是第 k 章的；带 data-art 的词条按 data-art 认（以前整本一份时并在第 0 页的也挪得到）
+  const book = bookIn ? readerStore.articles.find(x => x.id === bookIn.id) || null : null
+  if (book?.chapterNotes?.length) {
+    const pages = book.chapterNotes.map((h, k) => {
+      let html = h || ''
+      for (const [aid, map] of maps) html = remapNoteHtml(html, aid, map, book.chapterIds?.[k] === aid)
+      return html
+    })
+    if (pages.some((h, k) => h !== (book.chapterNotes![k] || ''))) await readerStore.saveArticle({ ...book, chapterNotes: pages })
+  }
+  // 存在本机的：造句勾的小标题、折叠，范文限时默写的草稿，正文答案收起了哪几题
+  try {
+    const pk = `lb-sm-picks:${bookKey}`
+    const picks = JSON.parse(localStorage.getItem(pk) || 'null')
+    if (Array.isArray(picks)) localStorage.setItem(pk, JSON.stringify(picks.map((k: string) => [...maps].reduce((v, [aid, m]) => remapKey(v, aid, m), k))))
+    localStorage.removeItem(`lb-sm-fold:${bookKey}`)
+    for (const [aid, map] of maps) {
+      const pre = `lb-writing-draft:${aid}:`
+      const keys = Object.keys(localStorage).filter(k => k.startsWith(pre))
+      const vals = keys.map(k => [k, localStorage.getItem(k) || ''] as const)
+      keys.forEach(k => localStorage.removeItem(k))
+      for (const [k, v] of vals) localStorage.setItem(pre + remapIndex(Number(k.slice(pre.length)), map), v)
+      const fk = foldKey(aid)
+      const fold = JSON.parse(localStorage.getItem(fk) || 'null')
+      if (Array.isArray(fold)) localStorage.setItem(fk, JSON.stringify(fold.map((n: number) => remapIndex(n, map))))
+    }
+  } catch { /* 本机存储读不了不影响正文 */ }
+  // 正在看的这一篇：编辑器里的笔记、默写草稿、收起的答案换成挪过的
+  recallDrafts.value = { ...(article.value?.recallDrafts || {}) }
+  loadFold()
+  notesDraft.value = ensureNotesHtml(readNotePage(chapterPage.value))
+  if (notesEditorEl.value) notesEditorEl.value.innerHTML = notesDraft.value
+}
+/** 升级、重排跑完才能动划线（两边都整篇存，同时跑后存的会盖掉先存的） */
+let outlineUpgrade: Promise<void> = Promise.resolve()
+watch(() => article.value?.id, id => {
+  if (!id) return
+  outlineUpgrade = upgradeOutlineArticles().catch(e => console.warn('[词伙] 升级失败：', e))
+}, { immediate: true })
+
+/** 范文小标题（套模板范文这类）：旁边给「限时默写」入口 */
+const essaySet = computed(() => new Set(article.value && !article.value.exam ? essaySections(article.value) : []))
+const router = useRouter()
+function openWriting(si: number) {
+  if (article.value) router.push(`/writing/${article.value.id}/${si}`)
+}
+
+/** 正文里的小标题、小标签 */
+onBeforeUnmount(flushRecallDrafts)
+
+/* ---------- 正文答案收起：只看题目练（口语资料，一道题一个小标题，答案在下面） ---------- */
+/** 每个小标题下面直接跟着的正文，到下一个小标题为止：小标题句号 → [起, 止)。没有正文的（上一层标题）不算 */
+const foldBodies = computed(() => {
+  const out = new Map<number, [number, number]>()
+  const ss = article.value && !article.value.exam ? article.value.sentences : []
+  let h = -1
+  const close = (end: number) => { if (h >= 0 && end > h + 1) out.set(h, [h + 1, end]) }
+  ss.forEach((x, i) => { if (x.head) { close(i); h = i } })
+  close(ss.length)
+  return out
+})
+/** 收起了哪几题，按文章记在本机（句号挪了由 remapStoredRefs 跟着挪） */
+function foldKey(id: string) { return `lb-answer-fold:${id}` }
+const foldedHeads = ref(new Set<number>())
+function loadFold() {
+  try {
+    const v = JSON.parse(localStorage.getItem(foldKey(article.value?.id || '')) || '[]')
+    foldedHeads.value = new Set(Array.isArray(v) ? v.filter((n: unknown) => typeof n === 'number') : [])
+  } catch { foldedHeads.value = new Set() }
+}
+function saveFold(next: Set<number>) {
+  foldedHeads.value = next
+  if (!article.value) return
+  try {
+    if (next.size) localStorage.setItem(foldKey(article.value.id), JSON.stringify([...next]))
+    else localStorage.removeItem(foldKey(article.value.id))
+  } catch { /* 存不下不影响阅读 */ }
+}
+watch(() => article.value?.id, loadFold, { immediate: true })
+const hiddenRows = computed(() => {
+  const out = new Set<number>()
+  for (const h of foldedHeads.value) {
+    const r = foldBodies.value.get(h)
+    if (r) for (let i = r[0]; i < r[1]; i++) out.add(i)
+  }
+  return out
+})
+function toggleFold(h: number) {
+  const next = new Set(foldedHeads.value)
+  if (next.has(h)) next.delete(h)
+  else next.add(h)
+  saveFold(next)
+}
+const allFolded = computed(() => foldBodies.value.size > 0 && [...foldBodies.value.keys()].every(h => foldedHeads.value.has(h)))
+function toggleFoldAll() {
+  saveFold(allFolded.value ? new Set() : new Set(foldBodies.value.keys()))
+}
+/** 跳到一句（笔记链接、学习页）：它在收起的答案里就先展开那一题 */
+function unfoldAt(i: number) {
+  for (const [h, [a, b]] of foldBodies.value) {
+    if (i >= a && i < b && foldedHeads.value.has(h)) {
+      const next = new Set(foldedHeads.value)
+      next.delete(h)
+      saveFold(next)
+    }
+  }
+}
+/** 英文题目的中文（Agent 补的）：和英文一样的、中文标题本身都不另显示 */
+function headZh(s: ArticleSentence): string {
+  const zh = (s.zh || '').trim()
+  return s.head && zh && zh !== (s.en || '').trim() && /[A-Za-z]{2}/.test(s.en || '') ? zh : ''
+}
+
+function secClass(s: ArticleSentence) {
+  if (s.head) return ['sec-row', `sec-h${Math.min(s.head, 3)}`]
+  if (s.label) return ['sec-row', 'sec-label']
+  // 只有中文的说明（题干变体、思路）：紧挨着排成一段，不一行一条分隔线
+  if (!s.en?.trim() && s.zh?.trim()) return 'zh-note'
+  return ''
+}
 
 const viewSubMode = ref<'read' | 'shadow' | 'audioAlign'>('read')
 /*
@@ -3316,8 +5238,69 @@ const viewSubMode = ref<'read' | 'shadow' | 'audioAlign'>('read')
  * 「不支持识别就没有自动打分」—— 打分已经没有了，留着是错的信息。
  */
 
-const audioEl = ref<HTMLAudioElement | null>(null)
+const audioEl = ref<HTMLAudioElement | null>(persistentAudio())
 const audioObjectUrl = ref('')
+/** 换文章 / 换音频时把地址交给常驻的音频元素；同一个地址不重设（重设会从头放） */
+/**
+ * 正在放的音频属于哪一篇。放着的时候回文章列表、点开别的文章看，原来的音频不该被换掉：
+ * 新文章的音频地址先记在 deferredSrc，等用户在这一篇里点播放（claimAudio）才真的换过来。
+ */
+let srcOwnerId = ''
+let deferredSrc: string | null = null
+/** audioObjectUrl 现在是哪一篇的音频地址（换文章时地址是异步读出来的，读到之前还是上一篇的） */
+let audioUrlFor = ''
+const audioBusyElsewhere = () => {
+  const el = audioEl.value
+  return !!el && !el.paused && !el.ended && !!srcOwnerId && srcOwnerId !== (article.value?.id || '')
+}
+watch(audioObjectUrl, u => {
+  const el = audioEl.value
+  if (!el) return
+  if (audioBusyElsewhere()) { deferredSrc = u; return }
+  deferredSrc = null
+  srcOwnerId = article.value?.id || ''
+  if (u) { if (el.getAttribute('src') !== u) el.src = u }
+  else if (el.getAttribute('src')) { el.pause(); el.removeAttribute('src'); el.load() }
+}, { immediate: true })
+/** 在这一篇里要放音频了：别的文章还占着播放器的话，停掉它、换成这一篇的 */
+function claimAudio() {
+  const el = audioEl.value
+  const id = article.value?.id || ''
+  if (!el || !id || srcOwnerId === id) return
+  if (contTimer) { clearTimeout(contTimer); contTimer = null }
+  if (contWatcher) { el.removeEventListener('timeupdate', contWatcher); contWatcher = null }
+  continuousOn.value = false
+  el.pause()
+  const u = deferredSrc ?? (audioUrlFor === id ? audioObjectUrl.value : '')
+  deferredSrc = null
+  srcOwnerId = id
+  playingIdx.value = -1
+  // 这一篇的地址还没读出来：先清空，等 loadArticleAudio 读到后由上面的 watch 装进来
+  // （原来直接装了上一篇的地址，自动播放一看「就绪了」就放，放的是上一篇的音频，接着地址一换又停了）
+  if (u) el.src = u
+  else { el.removeAttribute('src'); el.load() }
+}
+/* 原来写在 <audio> 标签上的事件，改成在常驻元素上挂一次 */
+{
+  const el = audioEl.value!
+  const onPlay = () => { examPlaying.value = true }
+  const onStop = () => { examPlaying.value = false }
+  const onTime = () => onAudioTimeUpdate()
+  el.addEventListener('timeupdate', onTime)
+  el.addEventListener('loadedmetadata', onTime)
+  el.addEventListener('durationchange', onTime)
+  el.addEventListener('play', onPlay)
+  el.addEventListener('pause', onStop)
+  el.addEventListener('ended', onStop)
+  onBeforeUnmount(() => {
+    el.removeEventListener('timeupdate', onTime)
+    el.removeEventListener('loadedmetadata', onTime)
+    el.removeEventListener('durationchange', onTime)
+    el.removeEventListener('play', onPlay)
+    el.removeEventListener('pause', onStop)
+    el.removeEventListener('ended', onStop)
+  })
+}
 const alignCursor = ref(0) // 正在对哪一句的轴
 const alignLoading = ref(false)
 const alignMessage = ref('')
@@ -3333,17 +5316,94 @@ let contWatcher: (() => void) | null = null
  */
 onMounted(() => {
   ;(window as any).__lbMediaHandler = (a: { type: string; value?: number }) => {
+    // 正在看别的文章、播放器还属于原来那篇：悬浮球只管原来那篇的播放，不按这一篇的句子跳
+    const el0 = audioEl.value
+    if (a.type === 'prevArticle' || a.type === 'nextArticle') { void stepPlayingArticle(a.type === 'nextArticle' ? 1 : -1); return }
+    // 悬浮球上点标题：跳到正在放的那篇（在看别的文章、或者在别的页面时）
+    if (a.type === 'gotoPlaying') {
+      const id = srcOwnerId || article.value?.id
+      if (id && id !== article.value?.id) openArticle(id)
+      return
+    }
+    // 循环方式：不管眼前看的是哪篇都能改（原来看着别的文章时这一条被下面的分支吞掉，点了没反应）
+    if (a.type === 'loop' && typeof (a as any).mode === 'string' &&
+        ['none', 'sentence', 'article', 'list', 'shuffle'].includes((a as any).mode)) {
+      loopMode.value = (a as any).mode
+      return
+    }
+    if (el0 && srcOwnerId && srcOwnerId !== (article.value?.id || '')) {
+      if (a.type === 'toggle') { if (el0.paused) el0.play().catch(() => {}); else el0.pause() }
+      else if (a.type === 'prev' || a.type === 'next' || a.type === 'jump') {
+        const owner = readerStore.articles.find(x => x.id === srcOwnerId)
+        const ss = owner?.sentences || []
+        const k = a.type === 'jump' ? (a.value ?? 0) : playingIdx.value + (a.type === 'next' ? 1 : -1)
+        const t = ss[k]?.audioStart
+        if (t != null) { el0.currentTime = t; playingIdx.value = k }
+        else el0.currentTime = Math.max(0, el0.currentTime + (a.type === 'next' ? 5 : -5))
+      }
+      else if (a.type === 'rate' && typeof a.value === 'number') { shadowRate.value = a.value; el0.playbackRate = a.value }
+      else if (a.type === 'seek' && typeof a.value === 'number') el0.currentTime = a.value
+      return
+    }
     if (a.type === 'toggle') { toggleContinuous(); return }
+    if (a.type === 'prevArticle') { void stepPlayingArticle(-1); return }
+    if (a.type === 'nextArticle') { void stepPlayingArticle(1); return }
     if (a.type === 'prev') { jumpShadow(playingIdx.value - 1); return }
     if (a.type === 'next') { jumpShadow(playingIdx.value + 1); return }
     if (a.type === 'rate' && typeof a.value === 'number') {
       shadowRate.value = a.value
       if (audioEl.value) audioEl.value.playbackRate = a.value
     }
+    if (a.type === 'jump' && typeof a.value === 'number') { jumpShadow(a.value); return }
+    if (a.type === 'seek' && typeof a.value === 'number') { seekAudio(a.value); return }
+    if (a.type === 'loop' && typeof (a as any).mode === 'string' && loopModes.value.some(m => m.value === (a as any).mode)) {
+      loopMode.value = (a as any).mode
+    }
+  }
+  /** 悬浮球操作台要的全部状态：句子列表（滚动显示）、当前句、倍速、循环方式 */
+  ;(window as any).__lbNowPlayingDetail = () => {
+    // 播放器属于哪篇就显示哪篇（回文章列表、看别的文章时，操作台还是原来那篇）
+    const owner = (srcOwnerId && readerStore.articles.find(x => x.id === srcOwnerId)) || article.value
+    const ss = owner?.sentences || []
+    return {
+      title: owner?.title || '',
+      lines: ss.map(x => ({ en: x.en, zh: x.zh || '' })),
+      idx: playingIdx.value,
+      rate: audioEl.value?.playbackRate || shadowRate.value,
+      time: audioEl.value?.currentTime || 0,
+      dur: audioEl.value && isFinite(audioEl.value.duration) ? audioEl.value.duration : 0,
+      // 正在放的那篇所在的书（原来写的是眼前这篇的书：看着《雅思作文》时放剑雅听力，副标题就成了「雅思作文」）
+      sub: (owner?.partOfBook && readerStore.articles.find(x => x.id === owner.partOfBook)?.title) || '',
+      loop: loopMode.value,
+      // 正在放的那篇在书里（歌单）就给全部五种，单篇只给前三种
+      loops: [
+        { value: 'none', label: '不循环', icon: 'ri-arrow-right-line' },
+        { value: 'sentence', label: '单句循环', icon: 'ri-repeat-one-line' },
+        { value: 'article', label: '本篇循环', icon: 'ri-repeat-2-line' },
+        { value: 'list', label: '整本顺序', icon: 'ri-order-play-line' },
+        { value: 'shuffle', label: '整本乱序', icon: 'ri-shuffle-line' }
+      ].slice(0, owner?.partOfBook ? 5 : 3)
+    }
+  }
+})
+/**
+ * Agent 的 cleanupArticle 落到这里：整理一篇（跟列表上的「整理 / 重新整理」按钮同一个函数）。
+ * 原来 Agent 只能回一句「要在阅读助手里点重新整理，我这边不能替你跑」。
+ * 不 await：整理是长任务，进度照旧在阅读助手里看、随时能停。
+ */
+onMounted(() => {
+  ;(window as any).__lbCleanup = (id: string, force = false): 'started' | 'busy' | 'notfound' => {
+    const a = readerStore.articles.find(x => x.id === id)
+    if (!a) return 'notfound'
+    if (cleaningOneId.value) return 'busy'
+    void cleanupOne(a as any, force)
+    return 'started'
   }
 })
 onBeforeUnmount(() => {
+  if ((window as any).__lbCleanup) delete (window as any).__lbCleanup
   if ((window as any).__lbMediaHandler) delete (window as any).__lbMediaHandler
+  if ((window as any).__lbNowPlayingDetail) delete (window as any).__lbNowPlayingDetail
 })
 
 /**
@@ -3361,7 +5421,7 @@ onBeforeUnmount(() => {
  *  list     整本书循环：一章接一章，最后一章完了回第一章
  * 一个下拉比三个复选框清楚，也不会出现互相矛盾的组合。
  */
-type LoopMode = 'none' | 'sentence' | 'article' | 'list'
+type LoopMode = 'none' | 'sentence' | 'article' | 'list' | 'shuffle'
 const loopMode = ref<LoopMode>((localStorage.getItem('lb-loop-mode') as LoopMode) || 'none')
 
 /**
@@ -3392,7 +5452,20 @@ function looksBilingual(list: { en?: string; zh?: string }[]): boolean {
 }
 
 const shadowLoopOne = computed(() => loopMode.value === 'sentence')
-const chainChapters = computed(() => loopMode.value === 'list')
+const chainChapters = computed(() => loopMode.value === 'list' || loopMode.value === 'shuffle')
+/** 循环方式的几个选项。整本、乱序只有在书里才有 */
+const loopModes = computed(() => {
+  const all: { value: LoopMode; label: string; icon: string }[] = [
+    { value: 'none', label: '不循环', icon: 'ri-arrow-right-line' },
+    { value: 'sentence', label: '单句循环', icon: 'ri-repeat-one-line' },
+    { value: 'article', label: '本篇循环', icon: 'ri-repeat-2-line' },
+    { value: 'list', label: '整本循环', icon: 'ri-order-play-line' },
+    { value: 'shuffle', label: '乱序循环', icon: 'ri-shuffle-line' }
+  ]
+  return bookChapters.value.length > 1 ? all : all.slice(0, 3)
+})
+/** 乱序：这一轮还没放过的章。放空了再装满，保证一轮里每章各放一次 */
+let shuffleBag: string[] = []
 
 /**
  * 自动切章时置位：告诉那个"换文章就重置界面"的 watch 别把跟读模式踢掉。
@@ -3407,39 +5480,68 @@ async function playNextChapter() {
   const chapters = bookChapters.value
   const here = bookIndex.value
   if (!chapters.length || here < 0) { stopContinuous(); return }
-  if (here >= chapters.length - 1) {
-    // 整本循环：最后一章放完回到第一章；否则停下
-    if (loopMode.value !== 'list') {
-      subMessage.value = '这本书已经放完了'
-      stopContinuous()
-      return
-    }
-  }
-  const wrap = here >= chapters.length - 1
-  const next = chapters[wrap ? 0 : here + 1]
-  subMessage.value = wrap ? `整本循环，回到《${next.title}》` : `接着放下一章：《${next.title}》`
+  const loop = chainChapters.value
 
-  autoAdvancing = true
-  openArticle(next.id)
-  // 切章后强制留在跟读界面
-  await nextTick()
-  viewSubMode.value = 'shadow'
-
-  // 等新章的音频就位再起播，最多等 12 秒（换章要重新读一次音频文件）
-  for (let k = 0; k < 60; k++) {
-    await new Promise(r => setTimeout(r, 200))
-    const el = audioEl.value
-    const ready = el && el.readyState >= 2
-    const aligned = (article.value?.sentences || []).some(x => x.audioStart != null)
-    if (ready && aligned) {
-      autoAdvancing = false
-      continuousOn.value = true
-      playFrom(0)
-      return
-    }
+  /**
+   * 往后找下一章能放的。
+   * 原来只看紧挨着的下一章，它没有音频（或者还没对轴）就停在那儿 ——
+   * 一本书里只要有一章缺音频，「整本循环」就永远过不去。现在缺的跳过，接着找；
+   * 整本循环时找到头再从第一章接着找，转满一圈都没有才停。
+   */
+  let order: number[] = []
+  for (let k = 1; k <= chapters.length; k++) {
+    const i = here + k
+    if (i < chapters.length) order.push(i)
+    else if (loop) order.push(i - chapters.length)
   }
-  autoAdvancing = false
-  subMessage.value = `《${next.title}》没有可播的音频（可能还没对轴），停在这里`
+  if (loopMode.value === 'shuffle') {
+    // 袋子里是这一轮还没放过的；空了（或者书变了）就把除当前这章以外的全装回去
+    const ids = new Set(chapters.map(c => c.id))
+    shuffleBag = shuffleBag.filter(id => ids.has(id) && id !== chapters[here].id)
+    if (!shuffleBag.length) shuffleBag = chapters.filter((_, i) => i !== here).map(c => c.id)
+    const pool = shuffleBag.slice()
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1))
+      ;[pool[i], pool[j]] = [pool[j], pool[i]]
+    }
+    order = pool.map(id => chapters.findIndex(c => c.id === id)).filter(i => i >= 0)
+  }
+  const playable = (c: Article) => !!(c.audioUrl || c.audioFileName) && c.sentences.some(x => x.audioStart != null)
+  const skipped: string[] = []
+
+  for (const i of order) {
+    const next = chapters[i]
+    shuffleBag = shuffleBag.filter(id => id !== next.id)
+    if (!playable(next)) { skipped.push(next.title); continue }
+    subMessage.value = loopMode.value === 'shuffle' ? `乱序：《${next.title}》` : i <= here ? `整本循环，回到《${next.title}》` : `接着放：《${next.title}》`
+
+    autoAdvancing = true
+    openArticle(next.id)
+    // 切章后强制留在跟读界面
+    await nextTick()
+    viewSubMode.value = 'shadow'
+
+    // 等这一章的音频就位再起播，最多等 12 秒（换章要重新读一次音频文件）
+    for (let k = 0; k < 60; k++) {
+      await new Promise(r => setTimeout(r, 200))
+      // 等的时候用户自己点了暂停、或者换到别的文章去了：不再往下接
+      if (article.value?.id !== next.id) { autoAdvancing = false; return }
+      const el = audioEl.value
+      if (el && el.readyState >= 2) {
+        autoAdvancing = false
+        continuousOn.value = true
+        playFrom(0)
+        return
+      }
+    }
+    autoAdvancing = false
+    // 记着有音频却读不出来（文件没了）：也跳过，接着找下一章
+    skipped.push(next.title)
+  }
+
+  subMessage.value = skipped.length
+    ? `后面没有能放的了，${skipped.length} 章没有音频或没对轴`
+    : '这本书已经放完了'
   stopContinuous()
 }
 
@@ -3473,6 +5575,11 @@ watch(reciteMode, v => localStorage.setItem('lb-recite-mode', v ? '1' : '0'))
  * 「它读完我接着读」这个效果根本做不出来。
  * 关掉跟读时就是普通播放，一路放下去，不停不录。
  */
+/** 点一句跟读：拖选完松手那一下也是 click，不能当成「从这句放」 */
+function onShadowRowClick(i: number) {
+  if (window.getSelection()?.toString().trim()) return
+  jumpShadow(i)
+}
 function jumpShadow(i: number) {
   const list = article.value?.sentences || []
   const target = Math.max(0, Math.min(list.length - 1, i))
@@ -3495,6 +5602,7 @@ function jumpShadow(i: number) {
  * 用户没出声的话，静音检测会在 1.6 秒后把它收掉。
  */
 async function playThenRecord(idx: number) {
+  claimAudio()
   const a = article.value
   const sent = a?.sentences[idx]
   const el = audioEl.value
@@ -3536,31 +5644,12 @@ async function playThenRecord(idx: number) {
   setTimeout(() => { if (recordingIdx.value === idx) void stopRecording(idx, sent.en) }, cap)
 }
 const playingIdx = ref(-1)
-/**
- * 中英显示的三档拨杆。
- * both（中间）→ 遮英文（拨左，只剩中文）→ 遮中文（拨右，只剩英文）→ 回 both
- */
-const langPos = computed(() => {
-  if (showChinese.value && showEnglish.value) return 'mid'
-  return showChinese.value ? 'left' : 'right'
+/** 听力对照里连着放：正在放的那句滚到原文栏中间（精听有自己的滚动） */
+watch(playingIdx, i => {
+  if (i < 0 || viewSubMode.value !== 'read' || !isListeningExam.value || !continuousOn.value) return
+  const el = document.getElementById(`sent-${i}`)
+  if (el) scrollInBox(el, el.closest('.exam-wrap > .content') as HTMLElement | null)
 })
-const langTitle = computed(() =>
-  langPos.value === 'mid' ? '中英对照，点一下只看中文'
-    : langPos.value === 'left' ? '只看中文，点一下只看英文'
-      : '只看英文，点一下回到中英对照'
-)
-function cycleLang() {
-  if (showChinese.value && showEnglish.value) {
-    showEnglish.value = false          // 只剩中文
-  } else if (showChinese.value) {
-    showChinese.value = false          // 只剩英文
-    showEnglish.value = true
-  } else {
-    showChinese.value = true           // 回到都显示
-    showEnglish.value = true
-  }
-}
-
 /** 播放速度。跟音量一样，改了立刻作用到正在播的音频，并记住 */
 const shadowRate = ref(Number(localStorage.getItem('lb-shadow-rate')) || 1)
 watch(shadowRate, r => {
@@ -3680,7 +5769,8 @@ function stopContinuous() {
 }
 
 function toggleContinuous() {
-  if (continuousOn.value) { pausePlayback(); return }
+  if (continuousOn.value && srcOwnerId === (article.value?.id || '')) { pausePlayback(); return }
+  claimAudio()
 
   /**
    * 从暂停的地方接着播，不要回到句首。
@@ -3726,6 +5816,31 @@ function pausePlayback() {
  */
 let drillIdx = -1
 
+/**
+ * 这一篇放完了，按循环方式决定下一步。
+ *
+ * 连续播放（不在句尾停）时，进度监视只管更新高亮，从来不去看「是不是放到头了」——
+ * 音频放完就静静地停在那里，本篇循环、整本循环都不会触发。
+ * 「放完」原来只有跟读那条路（一句一句往下数，数到头）才会发现。
+ */
+let finishing = false
+function finishArticle() {
+  if (finishing) return
+  finishing = true
+  setTimeout(() => { finishing = false }, 800)
+  const el = audioEl.value
+  if (el && contWatcher) { el.removeEventListener('timeupdate', contWatcher); contWatcher = null }
+  if (loopMode.value === 'article') { playFrom(0); return }
+  // 一篇放完接下一篇（歌单）。正在看的就是在放的这篇：原来那套（会进跟读、接着连播）；
+  // 正在看别的文章：按正在放的那篇所在的书走
+  if (chainChapters.value) {
+    if (srcOwnerId && srcOwnerId !== (article.value?.id || '')) void stepPlayingArticle(1)
+    else void playNextChapter()
+    return
+  }
+  stopContinuous()
+}
+
 function attachWatcher(idx: number) {
   const el = audioEl.value
   if (!el) return
@@ -3743,12 +5858,19 @@ function attachWatcher(idx: number) {
    * 句子放完还是直接冲下一句，停顿拉条怎么调都没反应。
    */
   const pauseAtEnd = shadowDrill.value || shadowLoopOne.value || shadowGapRatio.value > 0
+  let lastEnd = 0
+  for (const x of arts) if (x.audioEnd != null && x.audioEnd > lastEnd) lastEnd = x.audioEnd
+  // timeupdate 在结束那一刻不一定再来一次，ended 兜底
+  if (!pauseAtEnd) el.addEventListener('ended', () => { if (continuousOn.value) finishArticle() }, { once: true })
 
   contWatcher = () => {
     if (!continuousOn.value) return
     const t = el.currentTime
 
     if (!pauseAtEnd) {
+      // 放到头了：音频自己结束，或者已经过了最后一句的结尾
+      // 不循环时让音频自己放到结束（最后一句后面可能还有片尾），循环时过了最后一句就接下一轮
+      if (el.ended || (loopMode.value !== 'none' && lastEnd > 0 && t >= lastEnd + 0.4)) { finishArticle(); return }
       // 连续播放：只更新高亮，一个字都不碰播放
       let cur = -1
       for (let k = 0; k < arts.length; k++) {
@@ -3759,7 +5881,7 @@ function attachWatcher(idx: number) {
       }
         if (cur >= 0 && cur !== playingIdx.value) {
         playingIdx.value = cur
-        scrollShadowIntoView(cur)
+        if (srcOwnerId === (article.value?.id || '')) scrollShadowIntoView(cur)
         // 把当前句子报给桌面悬浮球的控制台
         const g = window as any
         g.__lbNowTitle = article.value?.title || ''
@@ -3824,15 +5946,12 @@ function attachWatcher(idx: number) {
  * 而对轴总有误差，听感就是"一段一段"的 —— 那种停顿只有练跟读才需要。
  */
 function playFrom(i: number) {
+  claimAudio()
   const arts = article.value?.sentences || []
   let idx = i
   while (idx < arts.length && arts[idx].audioStart == null) idx++
   if (idx >= arts.length || !audioEl.value) {
-    // 这一篇放完了，按循环方式决定下一步
-    if (idx >= arts.length) {
-      if (loopMode.value === 'article') { playFrom(0); return }
-      if (loopMode.value === 'list') { void playNextChapter(); return }
-    }
+    if (idx >= arts.length && i > 0) { finishArticle(); return }
     stopContinuous()
     return
   }
@@ -3856,8 +5975,77 @@ function scrollShadowIntoView(i: number) {
   if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' })
 }
 
-watch(viewSubMode, m => { if (m !== 'shadow') stopContinuous() })
-onBeforeUnmount(stopContinuous)
+/*
+ * 切界面不停播放：阅读模式、回文章列表、看别的文章，原来在放的接着放，悬浮球照样能控制。
+ * 进跟读：播放器换成这一篇的；原来正在放着，就接着放这一篇（从头）。
+ * 进对轴：要拿当前播放位置打点，播放器换成这一篇的，但不自动放。
+ */
+/** 从听力的「原文」切进精听：换上这一篇的录音，但不自动开放 */
+let shadowNoAutoplay = false
+watch(viewSubMode, m => {
+  if (m === 'audioAlign') { claimAudio(); return }
+  // 进跟读就放这一篇（别的文章在放就换过来；这一篇已经在放就不动）
+  if (m === 'shadow' && shadowNoAutoplay) { shadowNoAutoplay = false; claimAudio(); return }
+  if (m === 'shadow' && !autoAdvancing) {
+    const el = audioEl.value
+    const mineAndPlaying = srcOwnerId === (article.value?.id || '') && el && !el.paused && !el.ended
+    if (!mineAndPlaying) {
+      const at = shadowResumeAt()
+      claimAudio()
+      void autoplayWhenReady(article.value?.id || '', at)
+    }
+  }
+})
+
+/*
+ * 精听从哪一句接着放（2026-12-02）：原来每次从题目切到原文精听都从第一句重来。
+ * 现在：录音已经是这一篇的、放到过某处（题目页的录音条也算）→ 从那个时间所在的句子接着放；
+ * 否则从这一篇上次精听停下的那句；都没有才从头。
+ */
+const shadowResume = new Map<string, number>()
+watch(playingIdx, i => { const id = article.value?.id; if (id && i >= 0) shadowResume.set(id, i) })
+function shadowResumeAt(): number {
+  const a = article.value
+  if (!a) return 0
+  const el = audioEl.value
+  if (el && srcOwnerId === a.id && el.currentTime > 0.5) {
+    let at = -1
+    a.sentences.forEach((s, i) => { if (s.audioStart != null && s.audioStart <= el.currentTime + 0.05) at = i })
+    if (at >= 0) return at
+  }
+  return shadowResume.get(a.id) ?? 0
+}
+
+/** 等这一篇的音频就位就从头放（最多等 12 秒）；等的时候换走了就算了 */
+async function autoplayWhenReady(id: string, from = 0) {
+  if (!id) return
+  for (let k = 0; k < 60; k++) {
+    await new Promise(r => setTimeout(r, 200))
+    if (article.value?.id !== id) return
+    const el = audioEl.value
+    if (el && audioUrlFor === id && audioObjectUrl.value && el.getAttribute('src') === audioObjectUrl.value && el.readyState >= 2) {
+      continuousOn.value = true
+      playFrom(from)
+      return
+    }
+  }
+}
+/**
+ * 页面真的被卸载时（keep-alive 没生效、或者内存不够被丢掉），正在放的音频不停：
+ * 把 <audio> 元素交给全局的「后台播放」接着放（元素从页面上拿掉之后照样能播，只要有人引用着它）。
+ * App.vue 那边负责后台时的播放 / 暂停 / 倍速 / 拖动，回到阅读页一放页面里的音频，后台那份就自动停。
+ */
+onBeforeUnmount(() => {
+  const el = audioEl.value
+  if (el && !el.paused && !el.ended) {
+    if (contTimer) { clearTimeout(contTimer); contTimer = null }
+    if (contWatcher) { el.removeEventListener('timeupdate', contWatcher); contWatcher = null }
+    ;(window as any).__lbBgAudio = { el, title: article.value?.title || '' }
+    persistentAudio()                    // 确保还挂在页面上（拿掉就会停）
+    return
+  }
+  stopContinuous()
+})
 
 /**
  * 取当前文章的音频文件（给需要 File 的地方用，比如上传去 MFA 对齐）。
@@ -3893,6 +6081,7 @@ async function loadArticleAudio(interactive = false) {
   // 后端那份：直接用地址，不需要任何授权
   if (a.audioUrl) {
     if (audioObjectUrl.value.startsWith('blob:')) URL.revokeObjectURL(audioObjectUrl.value)
+    audioUrlFor = a.id
     audioObjectUrl.value = a.audioUrl
     return
   }
@@ -3911,9 +6100,11 @@ async function loadArticleAudio(interactive = false) {
     if (url) {
       await readerStore.saveArticle({ ...a, audioUrl: url })
       await clearArticleAudio(a.id)   // 后端已经有了，本地这份不用再占地方
+      audioUrlFor = a.id
       audioObjectUrl.value = url
       return
     }
+    audioUrlFor = a.id
     audioObjectUrl.value = URL.createObjectURL(r.file)
     return
   }
@@ -3990,13 +6181,7 @@ async function handleVideoFile(f: File | null | undefined) {
       videoProgress.value = `${stage} ${Math.round(ratio * 100)}%`
     })
     // 抽出来的音轨也走后端，跟「选择音频」同一个去处
-    const upUrl = await uploadArticleAudio(r.blob, r.fileName)
-    if (upUrl) {
-      await readerStore.saveArticle({ ...article.value, audioFileName: r.fileName, audioUrl: upUrl })
-    } else {
-      await saveArticleAudioBlob(article.value.id, r.blob, r.fileName)
-      await readerStore.saveArticle({ ...article.value, audioFileName: r.fileName })
-    }
+    await storeArticleAudio(article.value.id, r.blob, r.fileName)
     await loadArticleAudio()
     alignCursor.value = 0
     const mb = r.blob.size / 1048576
@@ -4060,11 +6245,10 @@ async function onMediaDrop(e: DragEvent) {
     return
   }
   if (/^audio\//.test(f.type) || /\.(mp3|m4a|wav|ogg|aac)$/i.test(f.name)) {
-    await saveArticleAudioBlob(article.value.id, f, f.name)
-    await readerStore.saveArticle({ ...article.value, audioFileName: f.name })
+    const where = await storeArticleAudio(article.value.id, f, f.name)
     await loadArticleAudio()
     alignCursor.value = 0
-    subMessage.value = `已关联「${f.name}」`
+    subMessage.value = where === 'project' ? `已存入项目「${f.name}」` : `后端没响应，「${f.name}」仅存在本浏览器`
     return
   }
   if (/\.(srt|vtt|txt)$/i.test(f.name)) {
@@ -4187,6 +6371,9 @@ watch(
       if (!words?.length) continue
       job.result = null
 
+      // 六级整套听力：对完轴按 Section 拆
+      if (job.articleId.startsWith('cetsplit:')) { await finishCetSplit(job.articleId, words); continue }
+
       const target = readerStore.articles.find(x => x.id === job.articleId)
       if (!target) continue
 
@@ -4218,6 +6405,203 @@ watch(
     }
   }
 )
+
+/* ------------------------------------------------------------------ */
+/* 六级整套听力音频拆到 Section A / B / C（2026-12-02）                   */
+/* 下载来的六级听力是一整个音频（三十来分钟），题目和原文却按 Section 分三章。 */
+/* 导进来先把 A + B + C 的原文连起来跟整个音频对一次轴，再按每节第一句、    */
+/* 最后一句的时间剪成三段，各挂到自己那一章，句子时间也跟着平移。          */
+/* 每节开头的考试说明（Section B Directions…）算进那一节。                 */
+/* ------------------------------------------------------------------ */
+const cetSplitting = ref('')
+const isCetListening = computed(() => cetGroup(article.value?.title || '')?.kind === 'listening')
+const cetSplitCtx = new Map<string, { key: string; set: string; name: string; file: File; url: string; ids: string[]; duration: number }>()
+
+function cetListenChapters(key: string): Article[] {
+  return readerStore.articles
+    .filter(a => !a.isBook && cetGroup(a.title)?.key === key && cetGroup(a.title)?.kind === 'listening')
+    .sort((a, b) => cetGroup(a.title)!.no - cetGroup(b.title)!.no)
+}
+
+async function onCetFullAudio(e: Event) {
+  const input = e.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  const g = cetGroup(article.value?.title || '')
+  if (file && g) await splitCetAudio(g.key, file, file.name)
+}
+
+/**
+ * 一套六级的整段听力音频 → 对轴 → 拆到 Section A / B / C。
+ * url 给了就是已经存在后端的那个文件（整段被挂在某一节上的老情况），不用再传一次。
+ * 这一套各节正在跑的对轴（拿整段音频去对一节的原文，对出来也是错的）先停掉。
+ */
+async function splitCetAudio(key: string, file: Blob, name: string, url = ''): Promise<boolean> {
+  const chs = cetListenChapters(key)
+  const set = cetGroup(cetChapterTitle(key, '写作'))!.set
+  if (!chs.length || chs.some(c => !c.sentences.some(x => x.en.trim() && !x.noAlign))) { toast(`${set}：缺听力原文`, 'error'); return false }
+  if (cetSplitting.value) { toast('上一套还在处理', 'error'); return false }
+  const jobId = `cetsplit:${key}`
+  try {
+    const { startAlignJob, cancelAlignJob, alignJobs } = await import('@/shared/core/alignJob')
+    if (alignJobs[jobId]?.running) { toast(`${set} 已在拆分`, 'error'); return false }
+    for (const c of chs) if (alignJobs[c.id]?.running) cancelAlignJob(c.id)
+    cetSplitting.value = '上传…'
+    if (!url) url = (await uploadArticleAudio(file, name)) || ''
+    if (!url) { toast('后端未连接', 'error'); return false }
+    cetSplitting.value = '解码…'
+    const { decodeTo16k } = await import('@/shared/core/w2v2Aligner')
+    const pcm = await decodeTo16k(file, m => { cetSplitting.value = m })
+    /*
+     * 先按答题停顿数题切开（几秒钟的事），切完每一节单独对轴；
+     * 数不出来（停顿太短、音频不是标准的整套）才退回下面「整段对轴再拆」（2026-12-02）。
+     */
+    const counts = chs.map(c => (c.exam?.groups || []).reduce((n, g) => n + (g.to - g.from + 1), 0))
+    const { findCetCuts } = await import('@/shared/core/cetAudioSplit')
+    const cuts = counts.every(n => n > 0) ? findCetCuts(pcm, counts) : null
+    if (cuts) {
+      cetSplitting.value = '切开…'
+      const duration = pcm.length / 16000
+      const srcName = url.split('/api/media/file/')[1] || ''
+      for (const [k, c] of chs.entries()) {
+        const start = cuts[k]
+        const end = k + 1 < cuts.length ? cuts[k + 1] : duration
+        const segUrl = await cutSegment(srcName, pcm, start, end)
+        if (!segUrl) { toast(`${set}：保存 Section 音频失败`, 'error'); return false }
+        const cur = readerStore.articles.find(a => a.id === c.id) || c
+        const label = cetGroup(cur.title)?.label || String(k + 1)
+        // 原来的句子时间是拿整段音频对的，作废；切好的这一段马上单独对轴
+        const sentences = cur.sentences.map(({ audioStart, audioEnd, audioZhStart, ...rest }) => rest)
+        await readerStore.saveArticle({ ...cur, audioUrl: segUrl, audioFileName: `${set} Section ${label}.${segUrl.split('.').pop()}`, sentences })
+        startAlignJob(c.id, pcm.slice(Math.floor(start * 16000), Math.floor(end * 16000)), cur.title)
+      }
+      toast(`${set} 已拆成 ${chs.map(c => cetGroup(c.title)?.label).join(' / ')}，各节对轴中`, 'ok')
+      if (article.value && chs.some(c => c.id === article.value!.id)) { audioUrlFor = ''; void loadArticleAudio(false) }
+      return true
+    }
+    const asFile = file instanceof File ? file : new File([file], name)
+    cetSplitCtx.set(jobId, { key, set, name, file: asFile, url, ids: chs.map(c => c.id), duration: pcm.length / 16000 })
+    if (!startAlignJob(jobId, pcm, `${set} 听力整套`)) { cetSplitCtx.delete(jobId); return false }
+    toast(`${set}：按停顿分不出各节，整段对轴后再拆，进度在右下角`, 'ok')
+    return true
+  } catch (err) {
+    cetSplitCtx.delete(jobId)
+    toast('整套音频失败：' + (err instanceof Error ? err.message : String(err)), 'error')
+    return false
+  } finally {
+    cetSplitting.value = ''
+  }
+}
+
+/**
+ * 整段音频挂在了某一节上（批量导入音频按文件名配到了 Section A）、别的节没有：这一套要拆。
+ * 判断：这一套的听力有的节有音频、有的没有，或者几节挂的是同一个文件。
+ */
+function cetNeedsSplit(key: string): Article | null {
+  const chs = cetListenChapters(key)
+  if (chs.length < 2) return null
+  const withAudio = chs.filter(c => c.audioUrl)
+  if (!withAudio.length) return null
+  const same = new Set(withAudio.map(c => c.audioUrl)).size === 1
+  return withAudio.length < chs.length || (same && withAudio.length > 1) ? withAudio[0] : null
+}
+const cetSplitHere = computed(() => {
+  const g = cetGroup(article.value?.title || '')
+  return g?.kind === 'listening' && !!article.value?.audioUrl && cetNeedsSplit(g.key)?.id === article.value?.id
+})
+
+/** 录音条上「拆到 A/B/C」：这一套用挂着的那个文件拆；别的套也是这样的，问一句一起拆（排队） */
+async function splitCetHere() {
+  const g = cetGroup(article.value?.title || '')
+  if (!g) return
+  const keys = [...new Set(readerStore.articles.filter(a => !a.isBook && cetGroup(a.title)?.kind === 'listening').map(a => cetGroup(a.title)!.key))]
+  const others = keys.filter(k => k !== g.key && cetNeedsSplit(k))
+  const todo = [g.key]
+  if (others.length && await askConfirm(`还有 ${others.length} 套也是整段音频挂在一节上`, '一起拆？会排队依次对轴', '一起拆')) todo.push(...others)
+  for (const k of todo) {
+    const host = cetNeedsSplit(k)
+    if (!host?.audioUrl) continue
+    try {
+      const res = await fetch(host.audioUrl)
+      if (!res.ok) { toast(`${cetGroup(host.title)?.set}：音频取不到`, 'error'); continue }
+      const blob = await res.blob()
+      const ext = host.audioUrl.split('.').pop() || 'mp3'
+      await splitCetAudio(k, blob, `full.${ext}`, host.audioUrl)
+    } catch (err) {
+      toast('拆分失败：' + (err instanceof Error ? err.message : String(err)), 'error')
+    }
+  }
+}
+
+/**
+ * 剪一段另存：后端有 ffmpeg 原样剪（不重新编码），没有就用 16 kHz 单声道 PCM 在浏览器里剪成 wav。
+ * 返回新文件的地址，失败返回 ''
+ */
+async function cutSegment(srcName: string, pcm16: Float32Array | null, start: number, end: number): Promise<string> {
+  try {
+    const res = await fetch('/api/media/cut', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file: srcName, start, end }) })
+    if (res.ok) return (await res.json()).url || ''
+  } catch { /* 走浏览器 */ }
+  if (!pcm16) return ''
+  return (await uploadArticleAudio(pcmToWav(pcm16.subarray(Math.floor(start * 16000), Math.floor(end * 16000))), 'section.wav')) || ''
+}
+
+/** 16 kHz 单声道 PCM → wav（浏览器里剪的时候用，后端没有 ffmpeg） */
+function pcmToWav(pcm: Float32Array, rate = 16000): Blob {
+  const buf = new ArrayBuffer(44 + pcm.length * 2)
+  const v = new DataView(buf)
+  const w = (o: number, t: string) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)) }
+  w(0, 'RIFF'); v.setUint32(4, 36 + pcm.length * 2, true); w(8, 'WAVE'); w(12, 'fmt ')
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true)
+  v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true)
+  w(36, 'data'); v.setUint32(40, pcm.length * 2, true)
+  for (let i = 0; i < pcm.length; i++) v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, pcm[i])) * 0x7fff, true)
+  return new Blob([buf], { type: 'audio/wav' })
+}
+
+async function finishCetSplit(jobId: string, words: any[]) {
+  const ctx = cetSplitCtx.get(jobId)
+  cetSplitCtx.delete(jobId)
+  cetSplitting.value = ''
+  if (!ctx) return
+  const chs = ctx.ids.map(id => readerStore.articles.find(a => a.id === id)).filter(Boolean) as Article[]
+  const all = chs.flatMap(c => c.sentences)
+  const { alignSentencesToTranscript, matchRate } = await import('@/shared/core/forcedAlign')
+  const { timings, rate } = alignSkipping(alignSentencesToTranscript, matchRate, all, words, ctx.duration)
+  let off = 0
+  const parts = chs.map(c => { const t = timings.slice(off, off + c.sentences.length); off += c.sentences.length; return { c, t } })
+  const first = (t: any[]) => t.find(Boolean)?.start as number | undefined
+  const last = (t: any[]) => [...t].reverse().find(Boolean)?.end as number | undefined
+  if (rate < 0.35 || parts.some(p => first(p.t) == null || last(p.t) == null)) {
+    toast(`${ctx.set}：原文和音频对不上（命中 ${(rate * 100).toFixed(0)}%）`, 'error')
+    return
+  }
+  // 切点：上一节最后一句结束后 0.8 秒；下一节的考试说明归下一节
+  const starts = parts.map((p, k) => (k === 0 ? 0 : Math.min(first(p.t)!, last(parts[k - 1].t)! + 0.8)))
+  const ends = parts.map((_, k) => (k < parts.length - 1 ? starts[k + 1] : ctx.duration))
+  const srcName = ctx.url.split('/api/media/file/')[1] || ''
+  let pcm16: Float32Array | null = null
+  for (const [k, p] of parts.entries()) {
+    const start = starts[k]
+    const end = ends[k]
+    let url = await cutSegment(srcName, null, start, end)
+    if (!url) {
+      if (!pcm16) { const { decodeTo16k } = await import('@/shared/core/w2v2Aligner'); pcm16 = await decodeTo16k(ctx.file) }
+      url = await cutSegment('', pcm16, start, end)
+    }
+    if (!url) { toast(`${ctx.set}：保存 Section 音频失败`, 'error'); return }
+    const cur = readerStore.articles.find(a => a.id === p.c.id) || p.c
+    const sentences = cur.sentences.map((s, i) => {
+      const t = p.t[i]
+      return t ? { ...s, audioStart: Math.max(0, t.start - start), audioEnd: Math.max(0, t.end - start), audioZhStart: t.zhStart != null ? t.zhStart - start : undefined } : s
+    })
+    const label = cetGroup(cur.title)?.label || String(k + 1)
+    await readerStore.saveArticle({ ...cur, audioUrl: url, audioFileName: `${ctx.set} Section ${label}.${url.split('.').pop()}`, sentences })
+  }
+  toast(`${ctx.set} 听力已拆成 ${parts.map(p => cetGroup(p.c.title)?.label).join(' / ')} · 命中 ${(rate * 100).toFixed(0)}%`, 'ok')
+  // 打开着的那一章换上新音频
+  if (article.value && ctx.ids.includes(article.value.id)) { audioUrlFor = ''; void loadArticleAudio(false) }
+}
 
 async function startAlign(a: Article, pcm: Float32Array) {
   const { startAlignJob } = await import('@/shared/core/alignJob')
@@ -4364,15 +6748,8 @@ async function doPickAudio() {
      */
     const picked = await pickArticleAudioFile()
     if (picked) {
-      const url = await uploadArticleAudio(picked, picked.name)
-      if (url) {
-        await readerStore.saveArticle({ ...article.value, audioFileName: picked.name, audioUrl: url })
-      } else {
-        // 后端没起来时退回旧办法，至少这次会话能用
-        await saveArticleAudioBlob(article.value.id, picked, picked.name)
-        await readerStore.saveArticle({ ...article.value, audioFileName: picked.name, audioUrl: undefined })
-        alignMessage.value = '后端没响应，音频暂存在本地库里'
-      }
+      const where = await storeArticleAudio(article.value.id, picked, picked.name)
+      if (where === 'browser') alignMessage.value = '后端没响应，音频仅存在本浏览器'
       await loadArticleAudio()
       alignCursor.value = 0
     }
@@ -4433,6 +6810,30 @@ function safePlay(el: HTMLMediaElement | null | undefined) {
 /* 进度条：跟着原声的时间走，能拖到一句话中间 */
 const audioTime = ref(0)
 const audioDuration = ref(0)
+/* ---------- 听力题目页的录音条 ---------- */
+const examPlaying = ref(false)
+function fmtClock(t: number) {
+  const n = Math.max(0, Math.floor(t || 0))
+  return `${Math.floor(n / 60)}:${String(n % 60).padStart(2, '0')}`
+}
+/** 做题时整段连续放：不走逐句播放那套（那套放完一句会停） */
+function toggleExamAudio() {
+  claimAudio()
+  const el = audioEl.value
+  if (!el) return
+  if (shadowStopTimer) { clearTimeout(shadowStopTimer); shadowStopTimer = null }
+  if (el.paused) { el.playbackRate = shadowRate.value; el.play().catch(() => {}) }
+  else el.pause()
+}
+function nudgeExamAudio(d: number) {
+  const el = audioEl.value
+  if (el) seekAudio(Math.max(0, Math.min((el.duration || 0), el.currentTime + d)))
+}
+function setExamRate(r: number) {
+  shadowRate.value = r
+  if (audioEl.value) audioEl.value.playbackRate = r
+}
+
 function onAudioTimeUpdate() {
   const el = audioEl.value
   if (!el) return
@@ -4755,6 +7156,7 @@ async function stopRecording(idx: number, original: string) {
 const abIdx = ref<number | null>(null)
 
 async function playBoth(idx: number) {
+  claimAudio()
   const a = article.value
   if (!a) return
   if (abIdx.value === idx) { abIdx.value = null; return }
@@ -4925,10 +7327,21 @@ function gotoSentence(i: number) {
  * 告诉查词弹窗：在这个页面收藏单词时顺带划一道线。
  * 离开页面必须注销 —— 否则在别的页面收藏会调进一个已经卸载的组件。
  */
-onMounted(() => setCollectMarkHook((w, opts) =>
-  opts?.remove ? unmarkWordByText(w) : markWordByText(w, opts?.surface)
-))
-onBeforeUnmount(() => setCollectMarkHook(null))
+const installMarkHook = () => {
+  setCollectMarkHook((w, opts) => (opts?.remove ? unmarkWordByText(w, opts?.surface) : markWordByText(w, opts?.surface)))
+  // 星标亮不亮：只看这本书里亲手划没划过（别的文章收过、词库里有的不算）
+  setCollectedResolver(collectedInBook)
+}
+const uninstallMarkHook = () => { setCollectMarkHook(null); setCollectedResolver(null) }
+onMounted(installMarkHook)
+onBeforeUnmount(uninstallMarkHook)
+/**
+ * 这个页面是 keep-alive 的：切到别的页面时不卸载，只是停用。
+ * 原来只在卸载时注销，于是在学习页点星收藏，调用的还是阅读助手的划线（划在一篇没打开的文章上）。
+ * 停用时注销、回来再装上。
+ */
+onActivated(installMarkHook)
+onDeactivated(uninstallMarkHook)
 
 onBeforeUnmount(() => {
   recHandle?.cancel()
@@ -5018,9 +7431,19 @@ const bookNoteKey = computed(() => {
 })
 const isBookMode = computed(() => bookArticles.value.length > 1)
 const bookPage = computed(() => bookArticles.value.findIndex(a => a.id === article.value?.id))
+/** 从一份 Word 按标题拆出来的书（章节带 tocPath）本来就是一篇：整本一份笔记，不按章分页 */
+/**
+ * 从一份 Word 按标题拆出来的书（章节带 tocPath）：一章一份笔记，跟着正在看的章走，不显示翻页（目录就是翻页）。
+ * ~~整本一份笔记~~（2026-11-07 → 11-12 撤回：各章的笔记不通用；同一个词在别的章记过，打开这一章时把那一条带过来）。
+ */
+const outlineNotes = computed(() => isBookMode.value && bookArticles.value.some(a => a.tocPath?.length))
+/** 笔记该翻到第几页：分章的书是这一章，整本一份的一直是第 0 页 */
+const noteBookPage = computed(() => bookPage.value)
 
+/** 章节带层级的是大纲（从带标题层级的 Word 导进来的），一道题一个小标题，不按它分笔记页 */
+const leveledOutline = computed(() => !!article.value?.chapters?.some(c => c.level))
 const chapterCount = computed(() =>
-  isBookMode.value ? bookArticles.value.length : (article.value?.chapters?.length || 1)
+  isBookMode.value ? bookArticles.value.length : leveledOutline.value ? 1 : (article.value?.chapters?.length || 1)
 )
 /**
  * 笔记分页的标题，跟 chapterCount 的口径必须一致。
@@ -5032,12 +7455,12 @@ const chapterCount = computed(() =>
 const notePageTitles = computed<string[]>(() => {
   if (isBookMode.value) return bookArticles.value.map((a, i) => a.title || `第 ${i + 1} 章`)
   const chs = article.value?.chapters || []
-  if (chs.length > 1) return chs.map((c, i) => c.title || `第 ${i + 1} 节`)
+  if (chs.length > 1 && !leveledOutline.value) return chs.map((c, i) => c.title || `第 ${i + 1} 节`)
   return [article.value?.title || '笔记']
 })
 
 const chapterPage = ref(0)
-watch(bookPage, i => { if (isBookMode.value && i >= 0) chapterPage.value = i }, { immediate: true })
+watch(noteBookPage, i => { if (isBookMode.value && i >= 0) chapterPage.value = i }, { immediate: true })
 
 function readNotePage(i: number): string {
   const a = article.value
@@ -5066,7 +7489,10 @@ function gotoNotePage(i: number) {
   stashNotePage()
   chapterPage.value = i
   notesDraft.value = readNotePage(i)
-  if (notesEditorEl.value) notesEditorEl.value.innerHTML = notesDraft.value
+  if (notesEditorEl.value) {
+    notesEditorEl.value.innerHTML = notesDraft.value
+    if (tidyNotesDom(notesEditorEl.value)) notesDraft.value = notesEditorEl.value.innerHTML
+  }
   if (isBookMode.value) {
     const target = bookArticles.value[i]
     if (target && target.id !== article.value?.id) readerStore.selectArticle(target.id)
@@ -5082,18 +7508,176 @@ function syncNotesEditorFromDraft() {
   nextTick(() => {
     if (notesEditorEl.value && notesEditorEl.value.innerHTML !== notesDraft.value) {
       notesEditorEl.value.innerHTML = notesDraft.value
+      // 以前切坏的笔记：别的词条被装进了某个词的详情里，放回去；粘进来带的行内样式（橘色底、单词中间断行）去掉
+      const fixed = repairVocabDom(notesEditorEl.value)
+      if (tidyNotesDom(notesEditorEl.value) || fixed) { notesDraft.value = notesEditorEl.value.innerHTML; saveNotes() }
     }
   })
 }
-function onNotesInput(e: Event) {
-  notesDraft.value = (e.target as HTMLElement).innerHTML
+
+/**
+ * 修以前切坏的笔记：详情块里装着别的词条（带 note-mark-link 的行、别的详情块）的，按原来的顺序挪到这块详情后面。
+ * 嵌了好几层的一层层往外挪。改过返回 true。
+ */
+function repairVocabDom(root: HTMLElement): boolean {
+  let changed = false
+  for (let guard = 0; guard < 50; guard++) {
+    const detail = Array.from(root.querySelectorAll<HTMLElement>('.note-word-detail'))
+      .find(d => d.querySelector(':scope p .note-mark-link, :scope .note-word-detail, :scope p .note-expand-btn'))
+    if (!detail) break
+    // 详情里第一条混进来的词条，从它开始（连同后面所有兄弟）都挪出去
+    const intruder = Array.from(detail.children).find(c =>
+      (c.tagName === 'P' && c.querySelector('.note-mark-link, .note-expand-btn')) || c.classList.contains('note-word-detail')
+    ) as HTMLElement | undefined
+    if (!intruder) {
+      // 混进来的词条嵌在更深一层：把那一层整个当作混入物
+      const deep = detail.querySelector('p .note-mark-link, p .note-expand-btn')?.closest('p') as HTMLElement | null
+      if (!deep) break
+      let top: HTMLElement = deep
+      while (top.parentElement && top.parentElement !== detail) top = top.parentElement
+      detail.after(...[top, ...siblingsAfter(top)])
+    } else {
+      detail.after(...[intruder, ...siblingsAfter(intruder)])
+    }
+    changed = true
+  }
+  return changed
 }
+function siblingsAfter(el: Element): Element[] {
+  const out: Element[] = []
+  let n = el.nextElementSibling
+  while (n) { out.push(n); n = n.nextElementSibling }
+  return out
+}
+function onNotesInput(e: Event) {
+  const before = notesDraft.value
+  notesDraft.value = (e.target as HTMLElement).innerHTML
+  dropMarksOfDeletedEntries(before, notesDraft.value)
+  dropLinesOfDeletedEntries(before, notesDraft.value)
+}
+
+/** 笔记里删掉画线句子那一条 = 正文里那条线也去掉 */
+function dropLinesOfDeletedEntries(before: string, after: string) {
+  const a = article.value
+  if (!a?.marks?.length || !before.includes('data-mark=')) return
+  const ids = (h: string) => new Set([...h.matchAll(/data-mark="([^"]+)"/g)].map(m => m[1]))
+  const now = ids(after)
+  const gone = [...ids(before)].filter(id => !now.has(id))
+  if (!gone.length) return
+  const marks = a.marks.filter(m => !(m.style && gone.includes(m.id)))
+  if (marks.length !== a.marks.length) readerStore.saveArticle({ ...a, marks })
+}
+
+/**
+ * 粘贴：只留结构（段落、粗体、列表、表格），样式一律去掉；制表符分隔、Markdown 的表格排成表格。
+ * 见 shared/core/notePaste.ts。认不出格式的纯文字交给浏览器默认粘贴。
+ */
+function onNotesPaste(e: ClipboardEvent) {
+  const dt = e.clipboardData
+  if (!dt || Array.from(dt.files || []).length) return
+  const text = dt.getData('text/plain')
+  const html = dt.getData('text/html')
+  const fromText = text ? textToNoteHtml(text) : null
+  // 剪贴板 HTML 里没有表格、纯文本却是表格（AI 对话里复制的 Markdown）：按纯文本排
+  const out = html && (/<table/i.test(html) || !fromText) ? cleanPastedHtml(html) : fromText
+  if (!out) return
+  e.preventDefault()
+  document.execCommand('insertHTML', false, out)
+  const el = notesEditorEl.value
+  if (el) { tidyNotesDom(el); notesDraft.value = el.innerHTML }
+  saveNotes()
+}
+
+/**
+ * 笔记里删掉一条划线词条 = 正文里那条荧光也去掉。
+ * 原来两边各管各的：笔记里删了，正文照样亮着，只能再去正文里点开删一次（用户截图里删了笔记、划线句子还在）。
+ * 只认这一篇的词条（data-art 是这一篇，或没写 data-art）；词条文字和划线原文一样、同一个原形、或者是截断的开头（「…」）都算。
+ * 收藏词删掉后记进 autoMarkSkip，打开时不再自动划回来。
+ */
+function noteLinks(html: string): { key: string; idx: number; text: string }[] {
+  const out: { key: string; idx: number; text: string }[] = []
+  const id = article.value?.id || ''
+  for (const m of html.matchAll(/<a\b([^>]*class="note-mark-link"[^>]*)>([\s\S]*?)<\/a>/g)) {
+    const art = /data-art="([^"]*)"/.exec(m[1])?.[1]
+    if (art && art !== id) continue
+    const idx = Number(/data-sent-idx="(-?\d+)"/.exec(m[1])?.[1] ?? -1)
+    const div = document.createElement('div')
+    div.innerHTML = m[2]
+    const text = (div.textContent || '').trim()
+    if (text) out.push({ key: `${idx}|${text.toLowerCase()}`, idx, text })
+  }
+  return out
+}
+function dropMarksOfDeletedEntries(before: string, after: string) {
+  const a = article.value
+  if (!a?.marks?.length || !before.includes('note-mark-link')) return
+  // 只认整条链接没了（这一句的链接条数变少）：改了链接里的字不算删
+  const prev = noteLinks(before)
+  const next = noteLinks(after)
+  const gone: typeof prev = []
+  for (const idx of new Set(prev.map(x => x.idx))) {
+    const was = prev.filter(x => x.idx === idx)
+    const now = next.filter(x => x.idx === idx)
+    const lost = was.length - now.length
+    if (lost <= 0) continue
+    const nowKeys = new Set(now.map(x => x.key))
+    gone.push(...was.filter(x => !nowKeys.has(x.key)).slice(0, lost))
+  }
+  if (!gone.length) return
+  const same = (m: ArticleMark, g: { idx: number; text: string }) => {
+    if (!isFillMark(m) || (g.idx >= 0 && m.sentIdx != null && m.sentIdx >= 0 && m.sentIdx !== g.idx)) return false
+    const t = m.text.trim().toLowerCase()
+    const w = g.text.toLowerCase()
+    if (t === w) return true
+    if (w.endsWith('…') && t.startsWith(w.slice(0, -1))) return true
+    const base = collectedWordOf(m.text)
+    return !!base && base === (collectedWordOf(g.text) || w)
+  }
+  const drop = (a.marks || []).filter(m => gone.some(g => same(m, g)))
+  if (!drop.length) return
+  const words = drop.map(m => collectedWordOf(m.text)).filter(Boolean)
+  const skip = words.length ? [...new Set([...(a.autoMarkSkip || []), ...words])] : a.autoMarkSkip
+  readerStore.saveArticle({ ...a, marks: a.marks.filter(m => !drop.includes(m)), ...(skip ? { autoMarkSkip: skip } : {}) })
+}
+/**
+ * 笔记里长按划线的单词：打开单词小窗口（词汇宇宙同款详解，有词根词缀、构词逻辑、词族笔记）。
+ * 笔记是 contenteditable 的 HTML，挂不了 v-word-popup，这里在整个笔记区上做。长按后松手那一下的 click 吞掉，不跳句子。
+ */
+let notesHold: ReturnType<typeof setTimeout> | null = null
+let notesHoldFired = false
+let notesHoldAt = [0, 0]
+function onNotesHoldStart(e: PointerEvent) {
+  const link = (e.target as HTMLElement).closest('.note-mark-link') as HTMLElement | null
+  if (!link || e.button !== 0 || link.dataset.mark) return
+  notesHoldFired = false
+  notesHoldAt = [e.clientX, e.clientY]
+  cancelNotesHold()
+  notesHold = setTimeout(() => {
+    notesHold = null
+    notesHoldFired = true
+    openWordPopup(link.textContent || '')
+  }, 500)
+}
+function onNotesHoldMove(e: PointerEvent) {
+  if (notesHold && Math.hypot(e.clientX - notesHoldAt[0], e.clientY - notesHoldAt[1]) > 8) cancelNotesHold()
+}
+function cancelNotesHold() {
+  if (notesHold) { clearTimeout(notesHold); notesHold = null }
+}
+
 function onNotesAreaClick(e: MouseEvent) {
+  if (notesHoldFired) { notesHoldFired = false; e.preventDefault(); return }
+  // 详情里的「词汇宇宙」：打开单词小窗口
+  const uni = (e.target as HTMLElement).closest('.note-universe-btn') as HTMLElement | null
+  if (uni) { e.preventDefault(); openWordPopup(uni.dataset.word || ''); return }
   const link = (e.target as HTMLElement).closest('.note-mark-link') as HTMLElement | null
   if (link) {
     e.preventDefault()
     const idx = parseInt(link.dataset.sentIdx || '-1', 10)
-    if (idx >= 0) onStudyJump(idx)
+    // 整本一份笔记时，词条可能是在别的章里划的：先换到那一章
+    const k = link.dataset.art ? bookChapters.value.findIndex(c => c.id === link.dataset.art) : -1
+    if (k >= 0 && k !== bookIndex.value) gotoBookChapter(k).then(() => { if (idx >= 0) onStudyJump(idx) })
+    else if (idx >= 0) onStudyJump(idx)
     return
   }
   const expandBtn = (e.target as HTMLElement).closest('.note-expand-btn') as HTMLElement | null
@@ -5115,6 +7699,7 @@ function saveNotes() {
 function onStudyJump(sentenceIndex: number) {
   viewSubMode.value = 'read'
   layout.value = 'sentence'
+  unfoldAt(sentenceIndex)
   nextTick(() => {
     const el = document.getElementById(`sent-${sentenceIndex}`)
     if (el) {
@@ -5125,20 +7710,6 @@ function onStudyJump(sentenceIndex: number) {
   })
 }
 
-async function generateRichWordEntriesBatch(words: string[]): Promise<Record<string, Partial<WordItem>>> {
-  if (!words.length || !aiReady.value) return {}
-  try {
-    const prompt = `请为下面这些英语单词/短语分别生成结构化学习词条。只输出 JSON 本身（一个对象，key 是单词/短语原文，value 是词条），不要 markdown 代码块标记、不要任何别的文字。每个词条格式：
-{"phonetic":"音标(不带斜杠)","meanings":[{"chinese":"中文释义","partOfSpeech":"词性缩写如n./v./adj."}],"etymology":"词源学解释，没有就空字符串","memory_tips":"记忆技巧，没有就空字符串","common_phrases":[{"phrase_en":"...","phrase_zh":"..."}],"synonyms":[{"word":"...","difference":"..."}],"antonyms":[{"word":"..."}],"example_sentences":[{"en":"...","zh":"..."}],"detailed_explanation":"更详细的用法讲解，2-3句话"}
-数组类字段每项给1-3个，没有把握的内容对应字段给空数组，不要编造。需要生成词条的单词/短语列表（用｜分隔）：${words.join('｜')}`
-    const raw = await askAi(prompt)
-    const cleaned = raw.trim().replace(/^```(?:json)?\s*|```\s*$/g, '').trim()
-    const parsed = JSON.parse(cleaned)
-    return parsed && typeof parsed === 'object' ? parsed : {}
-  } catch {
-    return {} // AI 没配置好/这次没返回合法 JSON——调用方会把这些词都当"没生成成功"处理，不报错打断
-  }
-}
 
 function markOrderKey(m: ArticleMark): number {
   if (m.sentIdx != null && m.sentIdx >= 0) {
@@ -5190,9 +7761,8 @@ function findVocabSection(html: string): { start: number; inner: string; end: nu
   }
   return null
 }
-const VOCAB_ENTRY_RE = /<p>[\s\S]*?<\/p>(?:<div class="note-word-detail"[^>]*>[\s\S]*?<\/div>)?/g
 
-function getVocabEntries(html: string): { sentIdx: number; entryHtml: string }[] {
+function getVocabEntries(html: string): NoteEntry[] {
   const sec = findVocabSection(html)
   /**
    * 包裹层没了也要能捞回旧词条。
@@ -5205,30 +7775,95 @@ function getVocabEntries(html: string): { sentIdx: number; entryHtml: string }[]
    * 兜底：直接从全文里把带 note-mark-link 的段落捞出来当词条。
    */
   if (!sec) return looseVocabEntries(html)
-  const entries: { sentIdx: number; entryHtml: string }[] = []
-  let em: RegExpExecArray | null
-  VOCAB_ENTRY_RE.lastIndex = 0
-  while ((em = VOCAB_ENTRY_RE.exec(sec.inner))) {
-    const block = em[0]
-    const sm = block.match(/data-sent-idx="(-?\d+)"/)
-    entries.push({ sentIdx: sm ? parseInt(sm[1], 10) : -1, entryHtml: block })
-  }
-  return entries
+  return scanVocabEntries(sec.inner, false)
 }
 
 /** 从全文里捞词条：包裹层丢失时的兜底 */
-function looseVocabEntries(html: string): { sentIdx: number; entryHtml: string }[] {
-  const out: { sentIdx: number; entryHtml: string }[] = []
-  const re = /<p>(?:(?!<\/p>)[\s\S])*?class="note-mark-link"[\s\S]*?<\/p>(?:\s*<div class="note-word-detail"[^>]*>[\s\S]*?<\/div>)?/g
-  let m: RegExpExecArray | null
-  while ((m = re.exec(html))) {
-    const sm = m[0].match(/data-sent-idx="(-?\d+)"/)
-    out.push({ sentIdx: sm ? Number(sm[1]) : -1, entryHtml: m[0] })
+function looseVocabEntries(html: string): NoteEntry[] {
+  return scanVocabEntries(html, true)
+}
+
+/** 从 from 处的 <div 开始按 <div> 配平，返回对应 </div> 之后的位置；配不平返回 -1 */
+function balancedDivEnd(html: string, from: number): number {
+  let i = from + 4
+  let depth = 1
+  while (i < html.length) {
+    const o = html.indexOf('<div', i)
+    const c = html.indexOf('</div>', i)
+    if (c < 0) return -1
+    if (o >= 0 && o < c) { depth++; i = o + 4 }
+    else { depth--; i = c + 6; if (depth === 0) return i }
   }
+  return -1
+}
+
+/**
+ * 笔记里的一条：词条那一行（head）+ 下面跟着的所有东西（tail：展开的详情、自己写的知识点、粘的表格、语法分析）。
+ *
+ * ~~按 <p> 一行一行切，后面紧跟的详情块算它的~~（2026-11-21 改）：
+ *   - 只认 `<p>` 开头：粘进来的 <div>、表格、带属性的 <p style=…> 在下次存词时整段丢掉，或者切成半截 —— 「渲染很奇怪」
+ *   - 自己写的知识点不属于任何词条：新词按句号插进来，把它挤到别处 —— 「被前面的单词挤到下面去」
+ * 现在用 DOM 按节点切：带 note-mark-link 的段落是一条的开头，到下一条开头之前的都归它，重排时整块跟着走。
+ * 区块开头、第一条之前写的东西单独一块（head 为空），一直待在最前面。
+ *
+ * onlyLinked：包裹层丢了、从全文里捞词条时用 —— 只要词条行和紧跟的详情，别把整篇笔记都当成词条的下文。
+ */
+interface NoteEntry { sentIdx: number; entryHtml: string; head: string; tail: string; art: string }
+
+const isEntryHead = (n: Node) => n.nodeType === 1 && (n as Element).tagName === 'P' && !!(n as Element).querySelector('.note-mark-link')
+const nodeHtml = (n: Node) => (n.nodeType === 1 ? (n as Element).outerHTML : n.nodeType === 3 ? escapeHtml(n.textContent || '') : '')
+
+function scanVocabEntries(html: string, onlyLinked: boolean): NoteEntry[] {
+  const box = document.createElement('div')
+  box.innerHTML = html
+  const out: NoteEntry[] = []
+  let cur: NoteEntry | null = null
+  for (const n of Array.from(box.childNodes)) {
+    if (isEntryHead(n)) {
+      const link = (n as Element).querySelector('.note-mark-link') as HTMLElement
+      cur = { sentIdx: Number(link.dataset.sentIdx ?? -1), head: (n as Element).outerHTML, tail: '', entryHtml: '', art: link.dataset.art || '' }
+      out.push(cur)
+      continue
+    }
+    if (n.nodeType === 3 && !(n.textContent || '').trim()) continue
+    if (onlyLinked) {
+      if (cur && !cur.tail && n.nodeType === 1 && (n as Element).classList.contains('note-word-detail')) cur.tail = nodeHtml(n)
+      else cur = null
+      continue
+    }
+    if (!cur) { cur = { sentIdx: -1, head: '', tail: '', entryHtml: '', art: '' }; out.push(cur) }
+    cur.tail += nodeHtml(n)
+  }
+  for (const e of out) e.entryHtml = e.head + e.tail
   return out
 }
 
-function setVocabEntries(html: string, entries: { sentIdx: number; entryHtml: string }[]): string {
+/** 词条那一行链接上的字（单词，或者画线的整句） */
+function entryWord(e: { head?: string; entryHtml: string }): string {
+  const m = /class="note-mark-link"[^>]*>([\s\S]*?)<\/a>/.exec(e.head ?? e.entryHtml)
+  return m ? m[1].replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').trim() : ''
+}
+
+/** 删掉满足条件的词条（连同下面跟着的东西） */
+function dropNoteEntries(html: string, drop: (e: NoteEntry) => boolean): string {
+  const entries = getVocabEntries(html)
+  const keep = entries.filter(e => !e.head || !drop(e))
+  return keep.length === entries.length ? html : setVocabEntries(html, keep)
+}
+
+/** 在某条下面接一段（语法分析挂在那句下面）。找不到那条返回 null */
+function appendUnderEntry(html: string, find: (e: NoteEntry) => boolean, snippet: string): string | null {
+  const entries = getVocabEntries(html)
+  const k = entries.findIndex(e => !!e.head && find(e))
+  if (k < 0) return null
+  const e = entries[k]
+  entries[k] = { ...e, tail: e.tail + snippet, entryHtml: e.head + e.tail + snippet }
+  return setVocabEntries(html, entries)
+}
+
+function setVocabEntries(html: string, entries: { sentIdx: number; entryHtml: string; head?: string }[]): string {
+  // 开头那块（第一条词条之前写的）留在最前面
+  entries = [...entries.filter(e => e.head === ''), ...entries.filter(e => e.head !== '')]
   const section = `${VOCAB_OPEN}${entries.map(e => e.entryHtml).join('')}</div>`
   const sec = findVocabSection(html)
   if (sec) return html.slice(0, sec.start) + section + html.slice(sec.end)
@@ -5239,9 +7874,16 @@ function setVocabEntries(html: string, entries: { sentIdx: number; entryHtml: st
    */
   const loose = looseVocabEntries(html)
   if (loose.length) {
-    let cleaned = html
-    for (const e of loose) cleaned = cleaned.replace(e.entryHtml, '')
-    return cleaned.replace(/(<p>\s*<\/p>)+/g, '') + section
+    const box = document.createElement('div')
+    box.innerHTML = html
+    for (const n of Array.from(box.children)) {
+      if (isEntryHead(n)) {
+        const next = n.nextElementSibling
+        if (next?.classList.contains('note-word-detail')) next.remove()
+        n.remove()
+      }
+    }
+    return box.innerHTML.replace(/(<p>\s*<\/p>)+/g, '') + section
   }
   const header = entries.length ? '<p><strong>划线词汇</strong></p>' : ''
   return header + section + html
@@ -5254,9 +7896,9 @@ function setVocabEntries(html: string, entries: { sentIdx: number; entryHtml: st
  * 笔记读起来跟原文对不上。现在同句内再比词在句中的位置。
  */
 function insertVocabEntry(html: string, entryHtml: string, sentIdx: number, localStart = -1): string {
-  const entries = getVocabEntries(html)
-  const posOf = (e: { sentIdx: number; entryHtml: string }) => {
-    const m = e.entryHtml.match(/data-local-start="(\d+)"/)
+  const entries: { sentIdx: number; entryHtml: string; head?: string }[] = getVocabEntries(html)
+  const posOf = (e: { sentIdx: number; entryHtml: string; head?: string }) => {
+    const m = (e.head ?? e.entryHtml).match(/data-local-start="(\d+)"/)
     return m ? Number(m[1]) : -1
   }
   const tagged = entryHtml.includes('data-local-start')
@@ -5264,21 +7906,35 @@ function insertVocabEntry(html: string, entryHtml: string, sentIdx: number, loca
     ? entryHtml
     : entryHtml.replace('<p>', `<p data-local-start="${localStart}">`)
 
+  /**
+   * 整本一份的笔记里各章的词条混在一起，句号只在章内有意义：先按章的先后排，同一章里再比句号。
+   * 原来只比句号，第 3 章第 2 句的词会插到第 1 章第 5 句前面。
+   */
+  const chapterOf = (h: string) => {
+    const id = /data-art="([^"]*)"/.exec(h)?.[1]
+    return id ? bookChapters.value.findIndex(c => c.id === id) : -1
+  }
+  const mine = chapterOf(tagged)
   let insertAt = entries.length
   for (let i = 0; i < entries.length; i++) {
     const e = entries[i]
+    const k = chapterOf(e.entryHtml)
+    if (mine >= 0 && k >= 0 && k !== mine) {
+      if (k > mine) { insertAt = i; break }
+      continue
+    }
     if (e.sentIdx < 0 || sentIdx < 0) continue
     if (e.sentIdx > sentIdx) { insertAt = i; break }
     if (e.sentIdx === sentIdx && posOf(e) > localStart && localStart >= 0) { insertAt = i; break }
   }
-  entries.splice(insertAt, 0, { sentIdx, entryHtml: tagged })
+  entries.splice(insertAt, 0, { sentIdx, entryHtml: tagged, head: tagged })
   return setVocabEntries(html, entries)
 }
 
 async function generateNotes() {
   if (!article.value) return
   const marks = (article.value.marks || [])
-    .filter(m => m.text && isVocabbable(m.text))
+    .filter(m => isFillMark(m) && m.text && isVocabbable(m.text))
     .slice()
     .sort((a, b) => markOrderKey(a) - markOrderKey(b))
   if (!marks.length) {
@@ -5299,35 +7955,8 @@ async function generateNotes() {
         if (entry) break
       }
       const genTarget = candidates.length > 1 ? candidates[1] : text
-      if (!entry?.detailed_explanation && aiReady.value) needGenerate.add(genTarget)
+      if (!entry || !hasRichEntry(entry) || needsAiEnrich(entry)) needGenerate.add(genTarget)
       resolved.push({ mark: m, entry, genTarget })
-    }
-    if (needGenerate.size) {
-      const batch = await generateRichWordEntriesBatch([...needGenerate])
-      for (const item of resolved) {
-        const rich = batch[item.genTarget]
-        if (!rich) continue
-        if (item.entry) {
-          await wordStore.updateWordFields(item.entry.id, rich)
-          item.entry = wordStore.words.find(w => w.id === item.entry!.id) || item.entry
-        } else {
-          const now = new Date().toISOString()
-          const created: WordItem = {
-            id: `w-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            word: item.genTarget,
-            phonetic: rich.phonetic || '',
-            meanings: rich.meanings?.length ? rich.meanings : [{ chinese: '', partOfSpeech: '' }],
-            level: 'IELTS',
-            source: `阅读：${article.value.title}`,
-            status: 'unmarked',
-            createdAt: now,
-            updatedAt: now,
-            ...rich
-          }
-          await wordStore.addWord(created)
-          item.entry = created
-        }
-      }
     }
     /**
      * 词库里没有的，先建一条最简条目再说。
@@ -5358,7 +7987,18 @@ async function generateNotes() {
         updatedAt: now
       }
       await wordStore.addWord(basic)
-      item.entry = basic
+      item.entry = wordStore.words.find(w => w.id === basic.id) || basic
+    }
+
+    /**
+     * 按词库的格式补（本地释义库 → AI 补全词库那几项，和设置 → AI 补全同一条路）。
+     * 原来这里另有一段批量提示词，格式和词库不一样，补出来的没有词根词缀、词族、考纲、话题。
+     */
+    if (needGenerate.size) {
+      const { completeLikeLibrary } = await import('@/shared/core/libraryFill')
+      const todo = [...new Set(resolved.map(r => r.entry).filter((e): e is WordItem => !!e))]
+      try { await completeLikeLibrary(todo) } catch (e) { console.warn('[笔记] 补词条失败：', e) }
+      for (const item of resolved) if (item.entry) item.entry = wordStore.words.find(w => w.id === item.entry!.id) || item.entry
     }
 
     /**
@@ -5374,13 +8014,32 @@ async function generateNotes() {
 
     const entries = resolved.map(({ mark, entry }) => {
       const displayText = entry?.word || mark.text
-      const linkedWord = `<a href="#" class="note-mark-link" data-sent-idx="${mark.sentIdx ?? -1}">${escapeHtml(displayText)}</a>`
-      const expandBtn = ` <button class="note-expand-btn" data-word="${escapeHtml(displayText)}">详情 ▸</button>`
+      const linkedWord = `<a href="#" class="note-mark-link" data-art="${article.value?.id || ''}" data-sent-idx="${mark.sentIdx ?? -1}">${escapeHtml(displayText)}</a>`
+      // 详情的箭头紧跟在单词后面（不是行尾）：笔记栏窄的时候行尾的按钮会被挤到下一行，看着像下一个词的
+      const expandBtn = `<button class="note-expand-btn" data-word="${escapeHtml(displayText)}" title="详情">▸</button>`
       const shortDef = entry?.meanings?.find(m => m.chinese)?.chinese || ''
-      const entryHtml = `<p>• ${linkedWord}${shortDef ? '：' + escapeHtml(shortDef) : ''}${expandBtn}</p>`
+      const entryHtml = `<p>• ${linkedWord}${expandBtn}${shortDef ? '：' + escapeHtml(shortDef) : ''}</p>`
       return { sentIdx: mark.sentIdx ?? -1, entryHtml }
     })
-    notesDraft.value = setVocabEntries(notesDraft.value, entries)
+    /*
+     * 词条行换成新生成的，下面自己写的东西原样跟着；画线的句子、开头写的、带了笔记的旧词条都留着。
+     * 原来整块按划线重建，自己写的知识点、语法分析全没了。
+     */
+    const old = getVocabEntries(notesDraft.value)
+    const used = new Set<number>()
+    const merged: { sentIdx: number; entryHtml: string; head?: string }[] = entries.map(n => {
+      const w = entryWord(n).toLowerCase()
+      const k = old.findIndex((o, i) => !used.has(i) && !!o.head && o.sentIdx === n.sentIdx && entryWord(o).toLowerCase() === w)
+      if (k < 0) return { ...n, head: n.entryHtml }
+      used.add(k)
+      return { sentIdx: n.sentIdx, head: n.entryHtml, entryHtml: n.entryHtml + old[k].tail }
+    })
+    let html = setVocabEntries(notesDraft.value, [...old.filter(o => o.head === ''), ...merged])
+    old.forEach((o, i) => {
+      if (used.has(i) || !o.head) return
+      if (o.tail.trim() || o.head.includes('data-mark=')) html = insertVocabEntry(html, o.entryHtml, o.sentIdx)
+    })
+    notesDraft.value = html
     syncNotesEditorFromDraft()
     stashNotePage()
     await readerStore.saveArticle({
@@ -5463,6 +8122,15 @@ async function createVocabBookAndUse(name: string) {
 
 const showVocabTargetPicker = ref(false)
 const vocabTargetNewName = ref<string | null>(null)
+const vocabNewInput = ref<HTMLInputElement | null>(null)
+function toggleVocabTargetPicker() {
+  showVocabTargetPicker.value = !showVocabTargetPicker.value
+  vocabTargetNewName.value = null
+}
+function startVocabTargetNew() {
+  vocabTargetNewName.value = ''
+  nextTick(() => vocabNewInput.value?.focus())
+}
 
 async function onVocabTargetSelect(value: string) {
   if (value === '__new__') {
@@ -5476,6 +8144,7 @@ async function onVocabTargetSelect(value: string) {
 
 async function confirmVocabTargetNew() {
   if (vocabTargetNewName.value == null) return
+  if (!vocabTargetNewName.value.trim()) { vocabTargetNewName.value = null; return }
   await createVocabBookAndUse(vocabTargetNewName.value)
   vocabTargetNewName.value = null
   showVocabTargetPicker.value = false
@@ -5497,6 +8166,10 @@ async function autoCollectMarkAsVocab(text: string) {
     if (existing) { matchedForm = cand; break }
   }
   if (!existing) {
+    /**
+     * 新词进词库：先从本地释义库把整条信息带上（音标、释义、例句、考纲……），本地没有的才用快查的一个释义占位，
+     * 等统一的 AI 补全（设置 → AI 补全，或者让 Agent 补）来补齐。
+     */
     const meaning = /^[a-zA-Z' -]+$/.test(trimmed) ? await quickLookupMeaning(trimmed) : null
     if (meaning) matchedForm = meaning.matchedForm
     const now = new Date().toISOString()
@@ -5511,6 +8184,7 @@ async function autoCollectMarkAsVocab(text: string) {
       createdAt: now,
       updatedAt: now
     }
+    try { const { enrichFromLocalOnly } = await import('@/shared/core/enrichment'); await enrichFromLocalOnly(existing) } catch { /* 没关联释义库 */ }
     await wordStore.addWord(existing)
   }
   const gid = await ensureArticleGroup()
@@ -5521,32 +8195,13 @@ async function autoCollectMarkAsVocab(text: string) {
   }
 }
 
-async function generateRichWordEntry(word: string, context?: string): Promise<Partial<WordItem> | null> {
-  if (!aiReady.value) return null
-  try {
-    const contextLine = context ? `\n这个词/短语是从这句话里划出来的："${context}"——meanings 数组第一项请给这句话里实际使用的那个义项，不要给这个词最常见但这句话里用不上的义项；其它义项可以照常补充在后面。` : ''
-    const prompt = `请为英语单词"${word}"生成结构化学习词条，只输出 JSON 本身，不要 markdown 代码块标记、不要任何别的文字。格式：
-{"phonetic":"音标(不带斜杠)","meanings":[{"chinese":"中文释义","partOfSpeech":"词性缩写如n./v./adj."}],"etymology":"词源学解释，没有就空字符串","memory_tips":"记忆技巧，没有就空字符串","common_phrases":[{"phrase_en":"常用短语英文","phrase_zh":"中文翻译"}],"synonyms":[{"word":"近义词","difference":"与原词的区别"}],"antonyms":[{"word":"反义词"}],"example_sentences":[{"en":"例句英文","zh":"例句中文"}],"detailed_explanation":"更详细的用法讲解，2-3句话"}
-数组类字段（meanings/common_phrases/synonyms/antonyms/example_sentences）每项给1-3个，没有把握的内容对应字段给空数组，不要编造。${contextLine}`
-    const raw = await askAi(prompt)
-    const cleaned = raw.trim().replace(/^```(?:json)?\s*|```\s*$/g, '').trim()
-    const parsed = JSON.parse(cleaned)
-    return parsed && typeof parsed === 'object' ? parsed : null
-  } catch {
-    return null // AI 没配置好，或者这次返回的不是合法 JSON——让调用方退回到已有的简单释义，不报错打断交互
-  }
-}
 
-async function isDictionaryRecognized(word: string): Promise<boolean> {
-  try {
-    const res = await fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(word.trim())}`)
-    return res.ok
-  } catch {
-    return false
-  }
-}
-
-async function getOrGenerateRichWordEntry(word: string, context?: string): Promise<WordItem | null> {
+/**
+ * 展开详情要的词条：词库里有就用词库的；缺词库那几项（词根词缀、词族、考纲、话题、释义……）就按词库的格式补；
+ * 词库里没有就建一条再补。补词条和设置 → AI 补全走同一条路（shared/core/libraryFill.ts），不另写提示词 ——
+ * 原来这里有一段自己的提示词，格式和词库不一样，补出来的词没有词根词缀和词族。
+ */
+async function getOrGenerateRichWordEntry(word: string, _context?: string): Promise<WordItem | null> {
   const trimmed = word.trim()
   const candidates = lookupCandidates(trimmed)
   let existing: WordItem | undefined
@@ -5554,87 +8209,167 @@ async function getOrGenerateRichWordEntry(word: string, context?: string): Promi
     existing = wordStore.words.find(w => w.word.toLowerCase() === cand.toLowerCase())
     if (existing) break
   }
-  if (existing?.detailed_explanation) return existing
-  let genTarget = trimmed
-  if (candidates.length > 1) {
-    genTarget = (await isDictionaryRecognized(candidates[0])) ? candidates[0] : candidates[1]
-  }
-  const rich = await generateRichWordEntry(genTarget, context)
-  if (!rich) return existing || null
+  const { completeLikeLibrary } = await import('@/shared/core/libraryFill')
   if (existing) {
-    await wordStore.updateWordFields(existing.id, rich)
+    if (!hasRichEntry(existing) || needsAiEnrich(existing)) await completeLikeLibrary([existing])
     return wordStore.words.find(w => w.id === existing!.id) || existing
   }
+  // 词库里没有：按本地释义库认得的那个原形建（contributed → contribute）
+  const { hasLocalExplanation } = await import('@/shared/core/enrichment')
+  let target = trimmed
+  for (const c of candidates) if (await hasLocalExplanation(c)) { target = c; break }
   const now = new Date().toISOString()
-  const created: WordItem = {
-    id: `w-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    word: genTarget,
-    phonetic: rich.phonetic || '',
-    meanings: rich.meanings?.length ? rich.meanings : [{ chinese: '', partOfSpeech: '' }],
-    level: 'IELTS',
-    source: article.value ? `阅读：${article.value.title}` : undefined,
-    status: 'unmarked',
-    createdAt: now,
-    updatedAt: now,
-    ...rich
-  }
-  await wordStore.addWord(created)
-  return created
+  await wordStore.addWord({
+    id: `w-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, word: target, phonetic: '',
+    meanings: [{ chinese: '', partOfSpeech: '' }], level: 'IELTS',
+    source: article.value ? `阅读：${article.value.title}` : undefined, status: 'unmarked',
+    createdAt: now, updatedAt: now
+  } as WordItem)
+  const added = wordStore.words.find(w => w.word.toLowerCase() === target.toLowerCase())
+  if (!added) return null
+  await completeLikeLibrary([added])
+  return wordStore.words.find(w => w.id === added.id) || added
 }
 
 
+/**
+ * 词条讲解，排成和词汇中心卡片一样的结构：音标、词性 + 释义、例句（英 / 中两行）、短语、近反义词、词源、记忆、讲解。
+ * 原来每样一个 <p>「例句：… / …」平铺，看着是一坨字。
+ */
 function renderWordDetailHtml(w: WordItem, skipMeanings = false): string {
+  const e = escapeHtml
   const parts: string[] = []
-  if (w.phonetic) parts.push(`<p>音标：${escapeHtml(w.phonetic)}</p>`)
+  if (w.phonetic) parts.push(`<div class="nd-ph">/${e(String(w.phonetic).replace(/^\/|\/$/g, ''))}/</div>`)
   if (!skipMeanings) {
-    for (const m of w.meanings || []) {
-      if (m.chinese) parts.push(`<p>${m.partOfSpeech ? escapeHtml(m.partOfSpeech) + ' ' : ''}${escapeHtml(m.chinese)}</p>`)
-    }
+    for (const m of w.meanings || []) if (m.chinese) parts.push(`<div class="nd-m">${m.partOfSpeech ? `<span class="nd-pos">${e(m.partOfSpeech)}</span>` : ''}${e(m.chinese)}</div>`)
   }
-  if (w.etymology) parts.push(`<p>词源：${escapeHtml(w.etymology)}</p>`)
-  if (w.memory_tips) parts.push(`<p>记忆技巧：${escapeHtml(w.memory_tips)}</p>`)
-  for (const p of w.common_phrases || []) {
-    if (p.phrase_en) parts.push(`<p>短语：${escapeHtml(p.phrase_en)}${p.phrase_zh ? ' — ' + escapeHtml(p.phrase_zh) : ''}</p>`)
+  const sec = (title: string, body: string) => body ? parts.push(`<div class="nd-k">${title}</div>${body}`) : 0
+  sec('例句', (w.example_sentences || []).filter(x => x.en).map(x => `<div class="nd-ex"><div class="nd-en">${e(x.en)}</div>${x.zh ? `<div class="nd-zh">${e(x.zh)}</div>` : ''}</div>`).join(''))
+  sec('短语', (w.common_phrases || []).filter(p => p.phrase_en).map(p => `<div class="nd-li"><b>${e(p.phrase_en)}</b>${p.phrase_zh ? ' ' + e(p.phrase_zh) : ''}</div>`).join(''))
+  sec('近义词', (w.synonyms || []).filter(x => x.word).map(x => `<div class="nd-li"><b>${e(x.word)}</b>${x.difference ? ' ' + e(x.difference) : ''}</div>`).join(''))
+  sec('反义词', (w.antonyms || []).filter(x => x.word).map(x => `<span class="nd-tag">${e(x.word)}</span>`).join(''))
+  // 词根词缀和构词逻辑：这个词是怎么拼出来的
+  const mp = w.morphemes
+  const mParts = mp ? ([['前缀', mp.prefix], ['词根', mp.root], ['后缀', mp.suffix]] as const).filter(([, x]) => x?.form) : []
+  sec('构词', (mParts.length ? `<div class="nd-p">${mParts.map(([k, x]) => `<span class="nd-tag">${k} <b>${e(x!.form)}</b>${x!.meaning ? ' ' + e(x!.meaning) : ''}</span>`).join(' ')}</div>` : '') +
+    (w.formation ? `<div class="nd-p">${e(w.formation)}</div>` : ''))
+  sec('词族', (w.word_family || []).filter(Boolean).map(x => `<span class="nd-tag">${e(String(x))}</span>`).join(''))
+  const mo = w.morphology
+  const forms = mo ? ([['复数', mo.plural], ['三单', mo.third_person], ['过去式', mo.past_tense], ['过去分词', mo.past_participle], ['现在分词', mo.present_participle], ['比较级', mo.comparative], ['最高级', mo.superlative]] as const).filter(([, v]) => v) : []
+  sec('变形', forms.map(([k, v]) => `<span class="nd-tag">${k} ${e(String(v))}</span>`).join(''))
+  if (w.etymology) sec('词源', `<div class="nd-p">${e(w.etymology)}</div>`)
+  if (w.memory_tips) sec('记忆', `<div class="nd-p">${e(w.memory_tips)}</div>`)
+  if (w.detailed_explanation) sec('讲解', `<div class="nd-p">${e(w.detailed_explanation)}</div>`)
+  // 去词汇宇宙同款的详解（词族笔记、星图）
+  if (parts.length && w.word) parts.push(`<div class="nd-p"><button class="note-universe-btn" data-word="${e(w.word)}" title="完整详解"><i class="ri-planet-line"></i> 词汇宇宙</button></div>`)
+  return parts.join('') || '<div class="nd-p">暂无</div>'
+}
+
+/** 词库里已经有能看的讲解（例句、短语、近义词、词源、讲解任一样）：直接展开，不用等 AI */
+function hasRichEntry(w?: WordItem | null): boolean {
+  return !!w && !!(w.detailed_explanation || w.etymology || w.memory_tips || w.example_sentences?.length || w.common_phrases?.length || w.synonyms?.length ||
+    w.morphemes?.root?.form || w.morphemes?.prefix?.form || w.morphemes?.suffix?.form || w.word_family?.length)
+}
+const detailInflight = new Set<string>()
+
+/**
+ * 笔记里编辑过之后，几条词常被浏览器挤进同一个 <p>（中间是 <br>）。
+ * 「详情」是挂在这一行后面的，挤在一起时每个词找到的都是同一个「下一个元素」——点哪个词展开的都是第一次生成的那个。
+ * 点之前先按 <br> 拆回一条一个 <p>，返回按钮所在的那一行。
+ */
+function splitVocabLine(btn: HTMLElement): HTMLElement | null {
+  const p = btn.closest('p') as HTMLElement | null
+  if (!p || p.querySelectorAll('.note-expand-btn').length <= 1) return p
+  const groups: Node[][] = [[]]
+  for (const n of Array.from(p.childNodes)) {
+    if (n.nodeName === 'BR') groups.push([])
+    else groups[groups.length - 1].push(n)
   }
-  for (const s of w.synonyms || []) {
-    if (s.word) parts.push(`<p>近义词：${escapeHtml(s.word)}${s.difference ? '（' + escapeHtml(s.difference) + '）' : ''}</p>`)
-  }
-  for (const a of w.antonyms || []) {
-    if (a.word) parts.push(`<p>反义词：${escapeHtml(a.word)}</p>`)
-  }
-  for (const ex of w.example_sentences || []) {
-    if (ex.en) parts.push(`<p>例句：${escapeHtml(ex.en)}${ex.zh ? ' / ' + escapeHtml(ex.zh) : ''}</p>`)
-  }
-  if (w.detailed_explanation) parts.push(`<p>${escapeHtml(w.detailed_explanation)}</p>`)
-  return parts.join('') || '<p>没查到更多信息</p>'
+  const lines = groups.filter(g => g.some(n => (n.textContent || '').trim())).map(g => {
+    const q = document.createElement('p')
+    g.forEach(n => q.appendChild(n))
+    return q
+  })
+  if (lines.length <= 1) return p
+  p.replaceWith(...lines)
+  return lines.find(q => q.contains(btn)) || null
 }
 
 async function toggleWordDetail(btn: HTMLElement) {
   const word = btn.dataset.word || ''
   if (!word) return
-  const line = btn.closest('p')
-  const existingDetail = line?.nextElementSibling
-  if (existingDetail?.classList.contains('note-word-detail')) {
+  const editor = notesEditorEl.value
+  if (editor && repairVocabDom(editor)) notesDraft.value = editor.innerHTML
+  const line = splitVocabLine(btn)
+  /**
+   * 详情块按词认领：只认带这个词 data-word 的那块（不管在哪，挪到这一行后面）。
+   * 紧跟着的那块要是没有 data-word（以前生成的，可能是别人的、也可能被切坏过），丢掉重新生成 ——
+   * 词库里有讲解的是即时的，不再调 AI。
+   */
+  const next = line?.nextElementSibling as HTMLElement | null | undefined
+  if (next?.classList.contains('note-word-detail') && !next.dataset.word) next.remove()
+  const own = editor
+    ? Array.from(editor.querySelectorAll<HTMLElement>('.note-word-detail')).find(d => d.dataset.word === word) || null
+    : null
+  if (own && line && line.nextElementSibling !== own) line.after(own)
+  const existingDetail = own
+  if (existingDetail) {
     const collapsed = existingDetail.classList.toggle('collapsed')
-    btn.textContent = collapsed ? '详情 ▸' : '详情 ▾'
+    btn.textContent = collapsed ? '▸' : '▾'
+    /**
+     * 展开时按词库里现在的词条重画：详情是第一次展开时生成的快照，之后词库补全了（词根词缀、词族……）笔记里还是旧的。
+     * 缺词库那几项的，后台按词库的格式补，补完再画一次。
+     */
+    if (!collapsed) {
+      const compact = !!line?.textContent?.includes('：')
+      const now = lookupCandidates(word).map(c => wordStore.words.find(w => w.word.toLowerCase() === c.toLowerCase())).find(Boolean)
+      if (now && hasRichEntry(now)) existingDetail.innerHTML = renderWordDetailHtml(now, compact)
+      if (!now || needsAiEnrich(now)) {
+        getOrGenerateRichWordEntry(word).then(fresh => {
+          if (fresh && hasRichEntry(fresh) && existingDetail.isConnected) {
+            existingDetail.innerHTML = renderWordDetailHtml(fresh, compact)
+            if (notesEditorEl.value) notesDraft.value = notesEditorEl.value.innerHTML
+            saveNotes()
+          }
+        }).catch(() => {})
+      }
+    }
+    // 修复、挪位、展开收起都改了笔记：存下来，下次打开还是对的
+    if (notesEditorEl.value) notesDraft.value = notesEditorEl.value.innerHTML
+    saveNotes()
     return
   }
-  const originalText = btn.textContent
-  btn.textContent = '查询中…'
-  btn.setAttribute('disabled', 'true')
+  if (detailInflight.has(word)) return
+  btn.textContent = '…'
   const linkEl = line?.querySelector('.note-mark-link') as HTMLElement | null
   const sentIdx = linkEl ? parseInt(linkEl.dataset.sentIdx || '-1', 10) : -1
   const context = sentIdx >= 0 ? article.value?.sentences[sentIdx]?.en || '' : ''
   const hasCompactDef = (line?.textContent || '').includes('：')
-  const entry = await getOrGenerateRichWordEntry(word, context)
-  btn.removeAttribute('disabled')
+  /**
+   * 原来：一律先问国外词典站认不认这个词（没超时，国内常常一直挂着）再等 AI 生成，「查询中…」可能永远不结束，
+   * 而且按钮被设成禁用、跟着笔记存了下去，下次也点不动。
+   * 现在：词库里已有讲解就直接展开；没有才生成，最多等 40 秒；按钮不禁用，失败了复原成「详情 ▸」。
+   */
+  const known = lookupCandidates(word).map(c => wordStore.words.find(x => x.word.toLowerCase() === c.toLowerCase())).find(Boolean) as WordItem | undefined
+  let entry: WordItem | null = hasRichEntry(known) ? known! : null
   if (!entry) {
-    btn.textContent = originalText
+    detailInflight.add(word)
+    try {
+      entry = await Promise.race([
+        getOrGenerateRichWordEntry(word, context),
+        new Promise<null>(r => setTimeout(() => r(null), 40000))
+      ]) || known || null
+    } catch { entry = known || null } finally { detailInflight.delete(word) }
+  }
+  if (!entry) {
+    btn.textContent = '▸'
+    toast(aiReady.value ? '未查到' : '未配置 API Key')
     return
   }
-  btn.textContent = '详情 ▾'
+  btn.textContent = '▾'
   const detailEl = document.createElement('div')
   detailEl.className = 'note-word-detail'
+  detailEl.dataset.word = word
   detailEl.innerHTML = renderWordDetailHtml(entry, hasCompactDef)
   line?.insertAdjacentElement('afterend', detailEl)
   if (notesEditorEl.value) notesDraft.value = notesEditorEl.value.innerHTML
@@ -5754,47 +8489,35 @@ function isVocabbable(text: string): boolean {
   return /^[A-Za-z']+(\s[A-Za-z']+){0,3}$/.test(text.trim())
 }
 
+/**
+ * 一个词形的中文释义。只有两处来源：本地（词库 + 关联的释义库）有就是有；本地没有，交给 AI 当场给一个。
+ * ~~中间再问一遍国外词典站认不认这个词~~（2026-11-05 删：本地有释义就说明有这个词，没有就补，轮不到外网）。
+ * dictionaryRecognized = 本地认这个词（几种词形都试时，优先用本地认的那个）
+ */
 async function quickLookupMeaningExact(word: string, context?: string): Promise<{ chinese: string; pos: string; phonetic: string; dictionaryRecognized: boolean } | null> {
   const local = wordStore.words.find(w => w.word.toLowerCase() === word.toLowerCase())
   const localChinese = local?.meanings?.find(m => m.chinese?.trim())
   if (localChinese) {
     return { chinese: localChinese.chinese, pos: localChinese.partOfSpeech || '', phonetic: local?.phonetic || '', dictionaryRecognized: true }
   }
-  let phonetic = ''
-  let pos = ''
-  let dictionaryRecognized = false
-  let englishDef = ''
-  if (!phonetic && !pos) {
-    try {
-      const res = await fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(word.trim())}`)
-      if (res.ok) {
-        dictionaryRecognized = true
-        const data = await res.json()
-        const entry = Array.isArray(data) ? data[0] : null
-        const m0 = entry?.meanings?.[0]
-        if (entry) phonetic = entry.phonetic || (entry.phonetics || []).map((p: any) => p.text).find((t: string) => t) || ''
-        if (m0) {
-          const posAbbr = ({ noun: 'n.', verb: 'v.', adjective: 'adj.', adverb: 'adv.', preposition: 'prep.', conjunction: 'conj.', pronoun: 'pron.', interjection: 'int.' } as Record<string, string>)[m0.partOfSpeech]
-          pos = posAbbr || m0.partOfSpeech || ''
-          englishDef = m0.definitions?.[0]?.definition || ''
-        }
-      }
-    } catch {
+  try {
+    const { enrichFromLocalOnly } = await import('@/shared/core/enrichment')
+    const tmp = { id: 'tmp', word, phonetic: '', meanings: [{ chinese: '', partOfSpeech: '' }] } as unknown as WordItem
+    if (await enrichFromLocalOnly(tmp)) {
+      const m = (tmp.meanings || []).find(x => x.chinese)
+      if (m) return { chinese: m.chinese, pos: m.partOfSpeech || '', phonetic: tmp.phonetic || '', dictionaryRecognized: true }
     }
-  }
+  } catch { /* 没关联释义库 */ }
   if (aiReady.value) {
     try {
       const prompt = context
         ? `这句话里出现了"${word}"："${context}"。只回答"${word}"在这句话里最贴切的中文释义，不超过6个字，不要解释、不要标点、不要引号。`
-        : englishDef
-          ? `"${word}" 的英文释义是"${englishDef}"。只回答这个词最常用的中文释义，不超过6个字，不要解释、不要标点、不要引号。`
-          : `只回答英语单词"${word}"最常用的中文释义，不超过6个字，不要解释、不要标点、不要引号。`
+        : `只回答英语单词"${word}"最常用的中文释义，不超过6个字，不要解释、不要标点、不要引号。`
       const zh = (await askAi(prompt)).trim().replace(/^["'“”]|["'“”]$/g, '')
-      if (zh && zh.length <= 20) return { chinese: zh, pos, phonetic, dictionaryRecognized }
-    } catch {
-    }
+      if (zh && zh.length <= 20) return { chinese: zh, pos: '', phonetic: '', dictionaryRecognized: false }
+    } catch { /* AI 没配好：没有释义也照样划 */ }
   }
-  return phonetic || pos ? { chinese: '', pos, phonetic, dictionaryRecognized } : null
+  return null
 }
 
 async function quickLookupMeaning(word: string, context?: string): Promise<{ chinese: string; pos: string; phonetic: string; matchedForm: string } | null> {
@@ -5844,13 +8567,23 @@ function globalOffsetOf(node: Node, nodeOffset: number): number | null {
   return sentenceOffsets.value[sentIdx] + within
 }
 
-function marksForSentence(i: number): { start: number; end: number; id: string; color: string }[] {
-  if (!article.value?.marks?.length) return []
+function marksForSentence(i: number): ShownMark[] {
+  // ~~没有划线就直接返回空~~：这一章一条都没划，别的章划过的也要跟着标（全书同色荧光）
+  if (!article.value) return []
   const bStart = sentenceOffsets.value[i] ?? 0
   const text = article.value.sentences[i]?.en || ''
   const bEnd = bStart + text.length
-  const out: { start: number; end: number; id: string; color: string }[] = []
-  for (const m of article.value.marks) {
+  const out: ShownMark[] = []
+  const ownMarks = article.value.marks || []
+  for (const m of ownMarks) {
+    // 跨句的画线：第一句从起点画到句尾，中间几句整句，最后一句画到终点
+    if (m.style && m.sentIdx != null && m.sentIdx >= 0 && m.endSentIdx != null && m.endSentIdx > m.sentIdx) {
+      if (i < m.sentIdx || i > m.endSentIdx) continue
+      const s = i === m.sentIdx ? Math.max(0, m.localStart ?? 0) : 0
+      const e = i === m.endSentIdx ? Math.min(text.length, m.endLocal ?? text.length) : text.length
+      if (e > s) out.push({ start: s, end: e, id: m.id, color: m.color || 'mist', style: m.style })
+      continue
+    }
     if (m.sentIdx != null && m.sentIdx >= 0) {
       if (m.sentIdx !== i) continue
       let s = Math.max(0, m.localStart ?? 0)
@@ -5862,33 +8595,40 @@ function marksForSentence(i: number): { start: number; end: number; id: string; 
           e = foundIdx + m.text.length
         }
       }
-      if (e > s) out.push({ start: s, end: e, id: m.id, color: m.color || 'sand' })
+      if (e > s) out.push({ start: s, end: e, id: m.id, color: m.color || 'sand', style: m.style })
       continue
     }
     const s = Math.max(m.start, bStart)
     const e = Math.min(m.end, bEnd)
-    if (e > s) out.push({ start: s - bStart, end: e - bStart, id: m.id, color: m.color || 'sand' })
+    if (e > s) out.push({ start: s - bStart, end: e - bStart, id: m.id, color: m.color || 'sand', style: m.style })
   }
 
   /**
-   * 同一个词在别处出现也染上。
-   *
-   * 标记只存一条（笔记里也只出现一次），但正文里另外几处也应该看得出划过线，
-   * 否则同一个词一处有色一处没有，看着像漏标了。这里只影响显示，不写数据。
+   * 全书同色荧光（shared/core/bookHighlight.ts）：这本书里亲手涂过的单词、短语、句型，这一句里出现的也标上，颜色跟来源一样。
+   * ~~只对单个单词、只在这一章~~（2026-12-06 用户：短语 one of 只标了一处，句型也要，整本书都要）。
+   * 只影响显示，不写数据；画结构的线不跟着标。
    */
-  const taken = out.map(x => [x.start, x.end] as const)
-  for (const m of article.value.marks) {
-    const t = (m.text || '').trim()
-    // 只对单个单词做：整句、词组标记在别处很难说是"同一个东西"
-    if (!t || !/^[A-Za-z][A-Za-z'-]*$/.test(t)) continue
-    const re = new RegExp(`\\b${t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'gi')
-    for (let hit = re.exec(text); hit; hit = re.exec(text)) {
-      const s = hit.index
-      const e = s + hit[0].length
-      if (taken.some(([ts, te]) => s < te && e > ts)) continue   // 这一处已经有标记了
-      taken.push([s, e])
-      out.push({ start: s, end: e, id: m.id, color: m.color || 'sand' })
-    }
+  const idx = bookHlIndex.value
+  for (const x of out) {
+    if (x.style) continue
+    const m = ownMarks.find(k => k.id === x.id)
+    // 同一个词几处颜色不一样时，按最后涂的那个颜色显示（句型那几段按句型的颜色）
+    const src = m?.pattern ? idx.patterns.find(p => p.key === m.pattern) : (m ? idx.words.get(hlKey(m.text)) : undefined)
+    if (src) x.color = src.color
+  }
+  const taken = out.filter(x => !x.style).map(x => [x.start, x.end] as [number, number])
+  const skip = new Set(article.value.hlSkip || [])
+  for (const hit of spreadHitsForSentence(text, i, idx, taken, skip)) {
+    const id = `hl~${hit.key}@${i}:${hit.anchor}`
+    spreadMarks.set(id, { key: hit.key, sentIdx: i, start: hit.anchor, text: hit.part != null ? hit.key : text.slice(hit.start, hit.end), source: hit.source, pattern: hit.part != null })
+    out.push({ start: hit.start, end: hit.end, id, color: hit.color })
+  }
+  // 划线卡上悬停一个颜色 / 线型：先在原文上画出来看看（没点就不存）
+  const pv = previewMark.value
+  if (pv && i >= pv.sentIdx && i <= pv.endSentIdx) {
+    const s = i === pv.sentIdx ? pv.localStart : 0
+    const e = i === pv.endSentIdx ? pv.endLocal : text.length
+    if (e > s) out.push({ start: s, end: e, id: PREVIEW_ID, color: pv.color, style: pv.style || undefined })
   }
   return out.sort((a, b) => a.start - b.start)
 }
@@ -5899,7 +8639,7 @@ function zhMarksForSentence(i: number): { id: string; color: string; zhText?: st
     .filter(m => (m.sentIdx != null && m.sentIdx >= 0)
       ? m.sentIdx === i
       : (m.start < bEnd && m.end > bStart))
-    .map(m => ({ id: m.id, color: m.color, zhText: m.zhText }))
+    .map(m => ({ id: m.id, color: m.color, zhText: m.zhText, style: m.style }))
 }
 
 function migrateMarksToSentenceAnchor() {
@@ -5939,15 +8679,46 @@ watch(() => article.value?.id, () => { nextTick(migrateMarksToSentenceAnchor) },
  * 以前按普通文章导进来的试题，打开时转成试题：
  * 正文重新分句，已有的译文按英文原句对回去，划线按原文重新定位，章节目录去掉。
  */
+/**
+ * 打开文章时：开头还带着网页公告、试卷名、答题说明，段首有题号，译文里有 AI 的批注 —— 就地修掉（只动这几处）。
+ * 原来要让 Agent 一篇篇读、一篇篇改。
+ */
+async function tidyOpenedIfNeeded() {
+  const a = article.value
+  if (!a || a.isBook || !needsTidy(a)) return
+  const r = tidyImportedArticle(a)
+  if (!r.changes.length) return
+  await readerStore.saveArticle({ ...r.article, marks: reanchorMarks(a.marks, r.article.sentences), updatedAt: new Date().toISOString() })
+  toast(`《${r.article.title}》${r.changes.join('，')}`, 'info', 5000)
+}
+
 async function convertToExamIfNeeded() {
   const a = article.value
-  if (!a || a.exam || a.isBook || !a.rawEnglish || !looksLikeExam(a.rawEnglish)) return
-  const exam = parseExamPaper(a.rawEnglish, a.title)
-  if (!exam || !exam.passage.trim()) return
+  if (!a || a.isBook || !a.rawEnglish) return
+  // 从整本真题拆出来的：题目结构不是从 rawEnglish 解析的，不重排
+  if (a.exam?.src === 'book') return
+  // 以前整本当一篇导进来的真题：拆成书，转到它的第一章
+  if (await splitWholeBook(a)) { openArticle(a.id); return }
+  // 已经是试题且解析规则没变：不动。规则升级过（比如修了断行）：按新规则重排一次
+  if (a.exam && (a.exam.v || 0) >= EXAM_PARSER_VERSION) return
+  // 题目被 Agent / 手动改过（补了选项、改了空位）：不重排，免得改的冲掉
+  if (a.exam?.edited) return
+  if (!a.exam && !looksLikeExam(a.rawEnglish)) return
+  const parsed = parseExamPaper(a.rawEnglish, a.title)
+  const listeningOnly = !!parsed && !parsed.passage.trim() && parsed.type === 'listening' && parsed.groups.length > 0
+  if (!parsed || (!parsed.passage.trim() && !listeningOnly)) return
+  // 用户自己加的配图、已有的题目译文保留
+  const exam = a.exam ? { ...parsed, images: a.exam.images, zh: a.exam.zh } : parsed
   const norm = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
   const zhByEn = new Map(a.sentences.filter(s => s.zh).map(s => [norm(s.en), s.zh]))
-  const sentences = examSentences(exam.passage, a.title)
+  const sentences = (exam.passage.trim() ? examSentences(exam.passage, a.title) : [])
     .map(s => ({ ...s, zh: s.zh || zhByEn.get(norm(s.en)) || '' }))
+  // 用户已经填过答案的不覆盖；网页答案栏解析出来的作为标准答案
+  if (a.exam?.answerKey && !parsed.answerKey) exam.answerKey = a.exam.answerKey
+  // 解析、出处、哪些答案是 AI 写的：重新解析题目时也留着（出处存的是句子原文，正文重新分句也找得回来）
+  if (a.exam?.explain && !parsed.explain) exam.explain = a.exam.explain
+  if (a.exam?.evidence) exam.evidence = a.exam.evidence
+  if (a.exam?.aiKey && exam.answerKey === a.exam.answerKey) exam.aiKey = a.exam.aiKey
   await readerStore.saveArticle({
     ...a,
     sentences,
@@ -5957,8 +8728,13 @@ async function convertToExamIfNeeded() {
     examAnswers: a.examAnswers || {},
     needsCleanup: false
   })
+  if (listeningOnly) await organizeExamsQuietly()
 }
-watch(() => article.value?.id, () => { convertToExamIfNeeded().catch(e => console.warn('[试题] 转换失败：', e)) }, { immediate: true })
+// 两步串着跑：都会存这一篇，并排跑后存的会盖掉先存的
+watch(() => article.value?.id, () => {
+  convertToExamIfNeeded().catch(e => console.warn('[试题] 转换失败：', e))
+    .then(() => tidyOpenedIfNeeded()).catch(e => console.warn('[整理开头] 失败：', e))
+}, { immediate: true })
 
 async function saveExamAnswers(v: Record<number, string>) {
   const a = article.value
@@ -6010,7 +8786,155 @@ async function translateExam(force = false) {
     examTranslating.value = false
   }
 }
-watch(() => article.value?.exam && article.value.id, () => { translateExam() })
+watch(() => article.value?.exam && article.value.id, () => { translateExam(); autoTabulate() })
+
+/* ------------------------------------------------------------------ */
+/* 解析模式：AI 写答案和解析，原文里标出每题出处，两边互相跳（examExplain.ts） */
+/* ------------------------------------------------------------------ */
+const examPanelRef = ref<{ jumpTo: (no: number) => void } | null>(null)
+/** 显示答案和解析：题目栏的眼睛和原文的 Q 标记共用。换一篇就收起，别一打开就剧透 */
+const examReveal = ref(false)
+/** 正在看的那道题：原文里它的出处句加深 */
+const examFocusQ = ref(0)
+watch(() => article.value?.id, () => { examReveal.value = false; examFocusQ.value = 0 })
+const examEvidence = computed(() => {
+  const a = article.value
+  return a?.exam?.evidence && Object.keys(a.exam.evidence).length ? evidenceMap(a.exam, a.sentences) : null
+})
+const examLocatable = computed(() => [...(examEvidence.value?.byQ.keys() || [])])
+function qTagsAt(i: number): { no: number; mark: string }[] {
+  const a = article.value
+  const nos = examReveal.value && a?.exam ? examEvidence.value?.bySent.get(i) : null
+  if (!nos?.length) return []
+  return nos.map(no => ({ no, mark: questionMark(a!.exam!, a!.examAnswers || {}, no) || (no === examFocusQ.value ? 'focus' : '') }))
+}
+function evClass(i: number): string {
+  const nos = examReveal.value ? examEvidence.value?.bySent.get(i) : null
+  if (!nos?.length) return ''
+  return nos.includes(examFocusQ.value) ? 'ev-sent ev-focus' : 'ev-sent'
+}
+/** 题目那边点了「出处」或题号：原文滚到出处句（听力在只看题目时先切到对照） */
+function locateQuestion(no: number) {
+  const idx = examEvidence.value?.byQ.get(no)?.[0]
+  if (idx == null) return
+  examFocusQ.value = no
+  if (!examReveal.value) examReveal.value = true
+  if (isListeningExam.value && listenView.value === 'q') listenView.value = 'both'
+  nextTick(() => {
+    const el = (document.querySelector(`.exam-wrap > .content [data-sent-idx="${idx}"]`) || document.getElementById(`sent-${idx}`)) as HTMLElement | null
+    if (el) scrollInBox(el, el.closest('.exam-wrap > .content') as HTMLElement | null)
+  })
+}
+/**
+ * 只滚原文那一栏自己：左右两栏各自滚动时用 scrollIntoView 会连整页一起滚，顶上的工具栏、录音条就被推走了。
+ * 那一栏不能滚（窄屏上下叠）才退回整页滚。
+ */
+function scrollInBox(el: HTMLElement, box: HTMLElement | null) {
+  if (box && box.scrollHeight > box.clientHeight + 4 && getComputedStyle(box).overflowY !== 'visible') {
+    const r = el.getBoundingClientRect()
+    const b = box.getBoundingClientRect()
+    box.scrollTo({ top: box.scrollTop + r.top - b.top - (box.clientHeight - Math.min(r.height, box.clientHeight)) / 2, behavior: 'smooth' })
+  } else el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+}
+/** 原文里点了 Q 标记：题目栏跳到那道题 */
+function pickQTag(no: number) {
+  examFocusQ.value = no
+  examPanelRef.value?.jumpTo(no)
+}
+
+const examExplaining = ref('')
+/**
+ * AI 写一篇试题的答案、解析、出处（examExplain.ts）。手动点「AI 解析」和「整理」都走这里。
+ * 选项没复制下来的题跳过（判断不了）。返回写好了几题。
+ */
+async function explainArticle(id: string, opts: { all?: boolean; progress?: (done: number, total: number) => void } = {}): Promise<number> {
+  const a = readerStore.articles.find(x => x.id === id)
+  if (!a?.exam || a.exam.type === 'writing' || !aiReady.value) return 0
+  const sents = explainSentences(a.sentences)
+  if (!sents.length) return 0
+  const nos = explainTargets(a.exam, true, !!opts.all)
+  if (!nos.length) return 0
+  let done = 0
+  let got = 0
+  opts.progress?.(0, nos.length)
+  for (const c of explainChunks(a.exam, nos)) {
+    const cur0 = readerStore.articles.find(x => x.id === id)
+    if (!cur0?.exam) break
+    const reply = await askAi(explainPrompt(cur0.exam, c, sents), EXPLAIN_SYSTEM, 6000, 180_000, true)
+    const items = parseExplain(reply)
+    // 等回复的时候用户可能又改了答案、划了线：拿最新的再并
+    const cur = readerStore.articles.find(x => x.id === id)
+    if (!cur?.exam) break
+    const r = applyExplain(cur.exam, items, cur.sentences, new Set(c.nos))
+    got += r.count
+    await readerStore.saveArticle({ ...cur, exam: r.exam })
+    done += c.nos.length
+    opts.progress?.(done, nos.length)
+  }
+  return got
+}
+async function aiExplainExam() {
+  const a = article.value
+  if (!a?.exam || examExplaining.value || !aiReady.value) return
+  if (!explainSentences(a.sentences).length) {
+    batchMessage.value = a.exam.type === 'listening' ? '缺听力原文' : '缺正文'
+    return
+  }
+  let all = false
+  if (!explainTargets(a.exam, true).length) {
+    if (!confirm('重新生成全部解析？')) return
+    all = true
+  }
+  const id = a.id
+  examExplaining.value = '…'
+  try {
+    const got = await explainArticle(id, { all, progress: (d, t) => { examExplaining.value = `${d}/${t}` } })
+    if (article.value?.id === id && got) examReveal.value = true
+    batchMessage.value = got ? `已生成 ${got} 题解析` : 'AI 解析为空'
+  } catch (e) {
+    batchMessage.value = 'AI 解析失败：' + (e instanceof AiError || e instanceof Error ? e.message : String(e))
+  } finally {
+    examExplaining.value = ''
+  }
+}
+
+/**
+ * 表格填空排成表格（examTable.ts）：模型只把笔记的第几行分到第几行第几列，不改任何字。
+ * 打开有表格题的试题时自动排一次（每篇每个题组只试一次）；没配 AI 或没排成就照旧一行一行显示。
+ */
+const tabulatingGroup = ref<number | null>(null)
+const tabulateTried = new Set<string>()
+async function tabulateExamGroup(gi: number) {
+  const a = article.value
+  const g = a?.exam?.groups[gi]
+  if (!a || !g || !aiReady.value || tabulatingGroup.value != null) return
+  tabulatingGroup.value = gi
+  try {
+    const reply = await askAi(tabulatePrompt(g))
+    const table = parseTabulate(g, reply)
+    if (!table) { toast('表格整理失败'); return }
+    const cur = readerStore.articles.find(x => x.id === a.id)
+    if (!cur?.exam) return
+    const groups = cur.exam.groups.map((x, k) => (k === gi ? { ...x, table } : x))
+    await readerStore.saveArticle({ ...cur, exam: { ...cur.exam, groups } })
+  } catch (e) {
+    toast(e instanceof AiError ? e.message : '表格整理失败')
+  } finally {
+    tabulatingGroup.value = null
+  }
+}
+async function autoTabulate() {
+  const a = article.value
+  if (!a?.exam || !aiReady.value) return
+  for (let gi = 0; gi < a.exam.groups.length; gi++) {
+    const g = a.exam.groups[gi]
+    const key = `${a.id}:${gi}:${g.notes?.length || 0}`
+    if (g.table?.n === g.notes?.length || !isTableGroup(g) || tabulateTried.has(key)) continue
+    tabulateTried.add(key)
+    if (article.value?.id !== a.id) return
+    await tabulateExamGroup(gi)
+  }
+}
 
 /**
  * 题目里的词：划过线的、收进这篇生词表的，在题目里也染上。
@@ -6020,21 +8944,24 @@ const examVocabWords = computed(() => {
   const a = article.value
   if (!a?.exam) return new Map<string, string>()
   const out = new Map<string, string>()
+  // 基础词（to、and、you…）不跟着染：题目里的「AND/OR」不该亮
   for (const m of a.marks || []) {
     const t = (m.text || '').trim().toLowerCase()
-    if (/^[a-z][a-z'-]*$/.test(t)) out.set(t, m.color)
+    if (isFillMark(m) && /^[a-z][a-z'-]*$/.test(t) && !isBasicWord(t)) out.set(t, m.color)
   }
   const list = wordStore.groups.find(g => g.id === vocabTarget.value?.listId)
   if (list) {
     const ids = new Set(list.wordIds)
-    for (const w of wordStore.words) if (ids.has(w.id) && !out.has(w.word.toLowerCase())) out.set(w.word.toLowerCase(), defaultHl.value)
+    for (const w of wordStore.words) if (ids.has(w.id) && !out.has(w.word.toLowerCase()) && !isBasicWord(w.word)) out.set(w.word.toLowerCase(), defaultHl.value)
   }
   return out
 })
 function examMarksFor(text: string) {
   const map = examVocabWords.value
-  if (!map.size) return []
-  const out: { start: number; end: number; id: string; color: string }[] = []
+  const own = (article.value?.examMarks || []).filter(m => m.text === text)
+  const out: { start: number; end: number; id: string; color: string; style?: MarkStyle }[] =
+    own.map(m => ({ start: m.start, end: m.end, id: 'xm:' + m.id, color: m.color, ...(m.style ? { style: m.style } : {}) }))
+  if (!map.size) return out
   const re = /[A-Za-z][A-Za-z'-]*/g
   let m: RegExpExecArray | null
   while ((m = re.exec(text))) {
@@ -6044,6 +8971,14 @@ function examMarksFor(text: string) {
   return out
 }
 function onExamTokenClick(payload: { text: string; isWord: boolean; markId?: string; event: MouseEvent }) {
+  // 点题目上自己划的线（线本身、或右键）：出改颜色 / 线型 / 清除的菜单
+  if (payload.markId?.startsWith('xm:') && !payload.isWord) {
+    const id = payload.markId.slice(3)
+    const m = article.value?.examMarks?.find(x => x.id === id)
+    if (!m) return
+    openExamMarkMenu({ text: m.text, start: m.start, end: m.end, markId: id }, payload.event.clientX, payload.event.clientY, payload.event.clientY)
+    return
+  }
   const word = (payload.text || '').trim()
   const el = payload.event?.target as HTMLElement | null
   if (!el || !/^[A-Za-z][A-Za-z'-]*$/.test(word)) return
@@ -6075,6 +9010,149 @@ const HL_COLORS = [
   { name: 'clay', hex: '#c49480', label: '陶' }
 ]
 
+const LINE_STYLES = MARK_STYLES.filter(x => x.value)
+/** 选中的是句子（不是单词、三四个词的短语）：画线，不涂荧光 */
+const selIsSentence = computed(() => !!pendingSel.value && !isVocabbable(pendingSel.value.text))
+
+/*
+ * 笔记里划重点：选中一段字 → 荧光或直线 / 双线 / 波浪线，颜色和正文同一套。
+ * 包成 <mark class="nm …">，跨段落的选区按每段文字分别包；清除就是把选区里的 mark 拆掉。
+ */
+const noteMarkMenu = ref<{ x: number; y: number } | null>(null)
+const noteMarkColor = ref(defaultHl.value)
+const noteMarkStyle = ref<MarkStyle>('')
+/** 笔记卡里画线那行用的线型：这次画的是线就用它，不然用正文上次画线的线型 */
+const noteLineStyle = computed<MarkStyle>(() => noteMarkStyle.value || cardLineStyle.value)
+let noteMarkRange: Range | null = null
+/** 菜单这会儿是给题目用的：哪一行、行内哪一段（改已有的那条时带 markId） */
+let examMarkTarget: { text: string; start: number; end: number; markId?: string } | null = null
+function openExamMarkMenu(t: { text: string; start: number; end: number; markId?: string }, cx: number, top: number, bottom: number) {
+  noteMarkRange = null
+  examMarkTarget = t
+  const m = t.markId ? article.value?.examMarks?.find(x => x.id === t.markId) : null
+  if (m) { noteMarkColor.value = m.color; noteMarkStyle.value = (m.style || '') as MarkStyle }
+  noteMarkMenu.value = placeMarkMenu(cx, top, bottom)
+}
+/**
+ * 题目里选一段：在同一行题目里就弹色板（荧光、直线、双线、波浪线）。
+ * 题目文字不是正文句子，原来 mouseup 只挂在正文上，题目里拖选什么都不出。
+ */
+function onExamSelected() {
+  const sel = window.getSelection()
+  if (!sel || sel.isCollapsed || !sel.rangeCount) return
+  const range = sel.getRangeAt(0)
+  const box = (n: Node) => (n.nodeType === 1 ? (n as Element) : n.parentElement)?.closest('.exam-t') as HTMLElement | null
+  const host = box(range.startContainer)
+  if (!host || host !== box(range.endContainer)) return
+  const text = host.dataset.examText || ''
+  const pre = document.createRange()
+  pre.selectNodeContents(host)
+  pre.setEnd(range.startContainer, range.startOffset)
+  let start = pre.toString().length
+  const picked = range.toString()
+  // 页面上的字和原文对不上（多了空白）时按文字找
+  if (text.slice(start, start + picked.length) !== picked) {
+    const at = text.indexOf(picked.trim())
+    if (at < 0) return
+    start = at
+  }
+  const lead = picked.length - picked.trimStart().length
+  const s0 = start + lead
+  const e0 = s0 + picked.trim().length
+  if (e0 <= s0) return
+  const r = range.getBoundingClientRect()
+  openExamMarkMenu({ text, start: s0, end: e0 }, r.left + r.width / 2, r.top, r.bottom)
+}
+async function saveExamMarks(next: NonNullable<Article['examMarks']>) {
+  const a = article.value
+  if (a) await readerStore.saveArticle({ ...a, examMarks: next })
+}
+function onNotesSelect() {
+  const sel = window.getSelection()
+  const el = notesEditorEl.value
+  if (!sel || !el || sel.isCollapsed || !sel.toString().trim() || !el.contains(sel.anchorNode) || !el.contains(sel.focusNode)) return
+  noteMarkRange = sel.getRangeAt(0).cloneRange()
+  const r = noteMarkRange.getBoundingClientRect()
+  noteMarkMenu.value = placeMarkMenu(r.left + r.width / 2, r.top, r.bottom)
+  nextTick(() => {
+    const m = document.querySelector('.note-mark-menu') as HTMLElement | null
+    if (!m || !noteMarkMenu.value) return
+    const w = m.getBoundingClientRect()
+    noteMarkMenu.value = { x: Math.round(Math.min(Math.max(8, r.left + r.width / 2 - w.width / 2), window.innerWidth - w.width - 8)), y: Math.round(r.top - w.height - 8 >= 0 ? r.top - w.height - 8 : r.bottom + 8) }
+  })
+}
+function textNodesIn(range: Range): Text[] {
+  const root = range.commonAncestorContainer
+  if (root.nodeType === 3) return [root as Text]
+  const out: Text[] = []
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) if (range.intersectsNode(n) && (n.textContent || '').trim()) out.push(n as Text)
+  return out
+}
+function unwrapNoteMarks(range: Range) {
+  const el = notesEditorEl.value
+  if (!el) return
+  for (const m of Array.from(el.querySelectorAll('mark.nm'))) if (range.intersectsNode(m)) m.replaceWith(...Array.from(m.childNodes))
+}
+function applyNoteMark(color: string, style: MarkStyle) {
+  const range = noteMarkRange
+  noteMarkColor.value = color
+  noteMarkStyle.value = style
+  if (examMarkTarget) {
+    const t = examMarkTarget
+    // 同一段上原来的（荧光叠线这种不同类的留着）换成新的
+    const list = (article.value?.examMarks || []).filter(m =>
+      m.id !== t.markId && !(m.text === t.text && m.start === t.start && m.end === t.end && !!m.style === !!style))
+    list.push({ id: t.markId || `xm-${Date.now().toString(36)}`, text: t.text, start: t.start, end: t.end, color, ...(style ? { style } : {}), createdAt: new Date().toISOString() })
+    void saveExamMarks(list)
+    closeExamMarkMenu()
+    return
+  }
+  if (!range) return
+  unwrapNoteMarks(range)
+  for (const t of textNodesIn(range)) {
+    let node = t
+    const s0 = node === range.startContainer ? range.startOffset : 0
+    const e0 = node === range.endContainer ? range.endOffset : node.length
+    if (e0 <= s0) continue
+    if (e0 < node.length) node.splitText(e0)
+    if (s0 > 0) node = node.splitText(s0)
+    const mark = document.createElement('mark')
+    mark.className = style ? `nm nm-line nm-${style} hl-${color}` : `nm nm-fill hl-${color}`
+    node.replaceWith(mark)
+    mark.append(node)
+  }
+  finishNoteMark()
+}
+function clearNoteMark() {
+  if (examMarkTarget) {
+    const t = examMarkTarget
+    const list = (article.value?.examMarks || []).filter(m =>
+      t.markId ? m.id !== t.markId : !(m.text === t.text && m.start < t.end && m.end > t.start))
+    void saveExamMarks(list)
+    closeExamMarkMenu()
+    return
+  }
+  if (noteMarkRange) unwrapNoteMarks(noteMarkRange)
+  finishNoteMark()
+}
+function closeExamMarkMenu() {
+  examMarkTarget = null
+  noteMarkMenu.value = null
+  window.getSelection()?.removeAllRanges()
+}
+function finishNoteMark() {
+  noteMarkMenu.value = null
+  noteMarkRange = null
+  window.getSelection()?.removeAllRanges()
+  const el = notesEditorEl.value
+  if (!el) return
+  el.normalize()
+  notesDraft.value = el.innerHTML
+  saveNotes()
+}
+
+/** 编辑菜单正在改的那条划线 */
 interface PendingSel { text: string; start: number; end: number; isSingleWord: boolean }
 const markMenu = ref<{ x: number; y: number } | null>(null)
 const editMarkMenu = ref<{ x: number; y: number; markId: string } | null>(null)
@@ -6083,6 +9161,221 @@ const pendingSelDef = ref('')
 const pendingSelBaseForm = ref('')
 let pendingSelZhText: string | null = null // 从中文那侧点句子标记时，直接就知道对应的中文是什么，不用等AI猜
 const pendingSel = ref<PendingSel | null>(null)
+
+/*
+ * 划线卡（2026-12-06 用户：长一点就不能当短语涂荧光；色板、线型挤在一起不好用，涂了荧光就画不了线）。
+ * 一张卡管选中的这一段：荧光一行、画线一行，各管各的 —— 同一段字上可以既有荧光又有线，改一个不动另一个。
+ *   - 长短都能涂荧光（一句之内），长短都能画线（可以跨句）；跨句时荧光那行是灰的。
+ *   - 点颜色就划上，卡不关，接着可以加另一层、换颜色、换线型；悬停先在原文上画出来看。
+ *   - 两行右边的 × 只去掉那一层。新划、点已有的标记，都是这一张卡。
+ * 预览见对话里的「划线条预览」。
+ */
+interface CardRange { text: string; start: number; end: number }
+interface MarkCard {
+  /** 荧光那段（一句之内）；跨句、点在线的空白处时没有 */
+  fill: CardRange | null
+  /** 已有的荧光：真的划线 id，或全书跟着标出来的 hl~… */
+  fillId: string | null
+  /** 画线那段 */
+  line: CardRange | null
+  lineId: string | null
+  /** 新划时带进 confirmMark 的查词结果（单词的释义、原形、中文） */
+  word: { isWord: boolean; def: string; base: string; zh: string | null }
+}
+const card = ref<MarkCard | null>(null)
+/** 这次画线用的颜色、线型：从设置里的默认开始，点过哪个就接着用哪个 */
+const cardLineColor = ref(defaultLineColor.value)
+const cardLineStyle = ref<MarkStyle>((defaultLineStyle.value || 'line') as MarkStyle)
+const PREVIEW_ID = 'pv~'
+const previewMark = ref<{ sentIdx: number; localStart: number; endSentIdx: number; endLocal: number; color: string; style: MarkStyle } | null>(null)
+
+/** 全文里的位置 → 第几句、句内位置 */
+function localOf(start: number, end: number) {
+  const offs = sentenceOffsets.value
+  const sents = article.value?.sentences || []
+  let si = -1
+  let ei = -1
+  for (let k = 0; k < offs.length; k++) {
+    if (offs[k] <= start) si = k
+    if (offs[k] < end) ei = k
+  }
+  if (si < 0) return null
+  return { si, s: start - offs[si], ei, e: Math.min(sents[ei]?.en.length ?? 0, end - offs[ei]) }
+}
+/** 一条划线的全文位置（markWordByText 划的没有记全文位置，按句号 + 句内位置算） */
+function rangeOfMark(m: ArticleMark): CardRange | null {
+  const offs = sentenceOffsets.value
+  if (m.sentIdx != null && m.sentIdx >= 0 && offs[m.sentIdx] != null) {
+    const start = offs[m.sentIdx] + (m.localStart ?? 0)
+    const end = m.endSentIdx != null && m.endSentIdx > m.sentIdx ? offs[m.endSentIdx] + (m.endLocal ?? 0) : offs[m.sentIdx] + (m.localEnd ?? 0)
+    return end > start ? { text: m.text, start, end } : null
+  }
+  return m.end > m.start ? { text: m.text, start: m.start, end: m.end } : null
+}
+/** 盖住这一段的那条线（没有就 null） */
+function lineCovering(start: number, end: number): ArticleMark | null {
+  for (const m of article.value?.marks || []) {
+    if (!m.style) continue
+    const r = rangeOfMark(m)
+    if (r && r.start <= start && r.end >= end) return m
+  }
+  return null
+}
+const cardFill = computed(() => {
+  const id = card.value?.fillId
+  if (!id) return null
+  if (isSpreadId(id)) {
+    const sp = spreadMarks.get(id)
+    return sp ? { id, color: sp.source.color, pattern: sp.pattern, spread: true } : null
+  }
+  const m = article.value?.marks?.find(x => x.id === id)
+  if (!m) return null
+  const src = m.pattern ? bookHlIndex.value.patterns.find(p => p.key === m.pattern) : bookHlIndex.value.words.get(hlKey(m.text))
+  return { id, color: src?.color || m.color, pattern: !!m.group, spread: false }
+})
+const cardLine = computed(() => (card.value?.lineId ? article.value?.marks?.find(x => x.id === card.value!.lineId) || null : null))
+const cardStyleNow = computed<MarkStyle>(() => (cardLine.value?.style as MarkStyle) || cardLineStyle.value)
+const cardLineColorNow = computed(() => cardLine.value?.color || cardLineColor.value)
+
+/** 选中一段之后开卡（拖选、点词、点中文那句都走这里）：这段上已经有的荧光 / 线直接接着改 */
+function openCardForSelection(p: PendingSel) {
+  const loc = localOf(p.start, p.end)
+  const multi = !!loc && loc.ei > loc.si
+  const same = (m: ArticleMark) => { const r = rangeOfMark(m); return !!r && r.start === p.start && r.end === p.end }
+  const marks = article.value?.marks || []
+  const range = { text: p.text, start: p.start, end: p.end }
+  // 选的字在一条线里：画线那行就是那条线（换色、换线型、去掉），荧光那行涂选中的字
+  const inLine = !multi ? lineCovering(p.start, p.end) : null
+  card.value = {
+    fill: multi ? null : range,
+    fillId: marks.find(m => !m.style && same(m))?.id || null,
+    line: inLine ? rangeOfMark(inLine) : range,
+    lineId: inLine?.id || marks.find(m => !!m.style && same(m))?.id || null,
+    word: { isWord: p.isSingleWord, def: '', base: '', zh: pendingSelZhText }
+  }
+}
+/** 点已有的标记开卡：荧光、线一起拿出来 */
+function openCardForMark(markId: string, target: HTMLElement | null) {
+  const marks = article.value?.marks || []
+  const real = marks.find(m => m.id === markId)
+  if (real?.style) {
+    // 点在线上（空格、标点、右键）：荧光那行涂点到的那个词，点在空白处就不能涂
+    const word = target && /^[A-Za-z][A-Za-z'’-]*$/.test((target.textContent || '').trim()) && target.firstChild ? globalOffsetOf(target.firstChild, 0) : null
+    const wt = (target?.textContent || '').trim()
+    card.value = {
+      fill: word != null ? { text: wt, start: word, end: word + wt.length } : null,
+      fillId: null,
+      line: rangeOfMark(real),
+      lineId: real.id,
+      word: { isWord: word != null, def: '', base: '', zh: null }
+    }
+    return
+  }
+  let fill: CardRange | null = real ? rangeOfMark(real) : null
+  if (!real && isSpreadId(markId)) {
+    const sp = spreadMarks.get(markId)
+    const off = sp ? sentenceOffsets.value[sp.sentIdx] : undefined
+    // 句型那几段不连着，没法在下面画一条线；单词 / 短语可以
+    if (sp && off != null && !sp.pattern) fill = { text: sp.text, start: off + sp.start, end: off + sp.start + sp.text.length }
+  }
+  const line = fill ? lineCovering(fill.start, fill.end) : null
+  card.value = {
+    fill,
+    fillId: markId,
+    line: line ? rangeOfMark(line) : fill,
+    lineId: line?.id || null,
+    word: { isWord: false, def: '', base: '', zh: null }
+  }
+}
+/** 卡上的操作会把菜单收掉（confirmMark、deleteMark 都会）：做完放回原处，卡不关 */
+async function keepCard(fn: () => Promise<void> | void) {
+  const pos = markMenu.value || editMarkMenu.value
+  previewMark.value = null
+  await fn()
+  // 卡还在（没被关掉）就放回原处
+  if (pos && card.value) {
+    editMarkMenu.value = null
+    markMenu.value = pos
+  }
+}
+function feedPending(r: CardRange, c: MarkCard) {
+  pendingSel.value = { text: r.text, start: r.start, end: r.end, isSingleWord: /^[A-Za-z']+$/.test(r.text) }
+  pendingSelIsWord.value = c.word.isWord && pendingSel.value.isSingleWord
+  pendingSelDef.value = c.word.def
+  pendingSelBaseForm.value = c.word.base
+  pendingSelZhText = c.word.zh
+}
+function cardSetFill(color: string) {
+  const c = card.value
+  if (!c || (!c.fill && !c.fillId)) return
+  return keepCard(async () => {
+    if (c.fillId) { await setMarkColor(c.fillId, color); return }
+    const r = c.fill!
+    feedPending(r, c)
+    await confirmMark(color)
+    const made = (article.value?.marks || []).find(m => !m.style && m.start === r.start && m.end === r.end)
+    if (card.value) card.value = { ...card.value, fillId: made?.id || null }
+  })
+}
+function cardSetLine(style: MarkStyle, color: string) {
+  const c = card.value
+  if (!c?.line || !style) return
+  cardLineStyle.value = style
+  cardLineColor.value = color
+  return keepCard(async () => {
+    const cur = cardLine.value
+    if (cur) {
+      if (cur.style !== style) await setMarkStyle(cur.id, style)
+      if (cur.color !== color) await setMarkColor(cur.id, color)
+      return
+    }
+    const r = c.line!
+    feedPending(r, c)
+    await confirmMark(color, false, style)
+    const made = (article.value?.marks || []).find(m => !!m.style && m.start === r.start && m.end === r.end)
+    if (card.value) card.value = { ...card.value, lineId: made?.id || null }
+  })
+}
+/** 右键线型：设成默认线型 */
+function setDefaultLineStyle(st: MarkStyle) {
+  if (st) defaultLineStyle.value = st as 'line' | 'double' | 'wave'
+}
+/** × ：只去掉这一层（全书跟着标的那处只去掉这一处） */
+function cardClear(which: 'fill' | 'line') {
+  const c = card.value
+  const id = which === 'fill' ? c?.fillId : c?.lineId
+  if (!c || !id) return
+  return keepCard(async () => {
+    await deleteMark(id)
+    if (card.value) card.value = which === 'fill' ? { ...card.value, fillId: null } : { ...card.value, lineId: null }
+  })
+}
+/** 悬停预览：这一层还没划的时候，先在原文上画出来 */
+function previewCard(which: 'fill' | 'line', color: string, style: MarkStyle = '') {
+  const c = card.value
+  const r = which === 'fill' ? (c?.fillId ? null : c?.fill) : (c?.lineId ? null : c?.line)
+  const loc = r ? localOf(r.start, r.end) : null
+  previewMark.value = loc ? { sentIdx: loc.si, localStart: loc.s, endSentIdx: loc.ei, endLocal: loc.e, color, style: which === 'fill' ? '' : style } : null
+}
+function cardCopy() {
+  const c = card.value
+  const t = c?.fill?.text || c?.line?.text || (c?.fillId ? spreadMarks.get(c.fillId)?.text : '')
+  if (t) navigator.clipboard?.writeText(t).catch(() => {})
+  closeFloatingMenus()
+}
+async function cardGrammar() {
+  const c = card.value
+  if (!c || !aiReady.value) return
+  const id = c.fillId || c.lineId
+  const r = c.fill || c.line
+  if (id) { closeFloatingMenus(); await analyzeMarkGrammar(id); return }
+  if (!r) return
+  // 还没划的：先划上（单词荧光、句子画线）再分析，分析挂在笔记里这条下面
+  feedPending(r, c)
+  card.value = null
+  markMenu.value = null
+  await analyzeSentenceGrammar()
+}
 
 /**
  * 摆放标记菜单。
@@ -6128,13 +9421,33 @@ async function refineMarkMenu(anchor: DOMRect, which: 'mark' | 'edit' = 'mark') 
   else if (markMenu.value) markMenu.value = pos
 }
 
+// 设置里改了画线默认的颜色、线型：划线卡跟着换
+watch(defaultLineColor, c => { cardLineColor.value = c })
+watch(defaultLineStyle, st => { if (st) cardLineStyle.value = st as MarkStyle })
+
 function showMenuForSelection() {
   const sel = window.getSelection()
-  const text = sel?.toString().trim() || ''
+  let text = sel?.toString().trim() || ''
   if (!sel || !text || sel.rangeCount === 0) return
   const range = sel.getRangeAt(0)
   let startG = globalOffsetOf(range.startContainer, range.startOffset)
   let endG = globalOffsetOf(range.endContainer, range.endOffset)
+  /*
+   * 起点、终点落在句子外面（中文那行、行间空白、播放按钮上）：收到选区碰到的第一句的开头、最后一句的结尾。
+   * 原来这时拿选中的文字去全文里找，带上了中文就找不到，菜单不弹 —— 拖一整句经常划不上。
+   */
+  if (startG == null || endG == null) {
+    const hit = Array.from(document.querySelectorAll<HTMLElement>('.content [data-sent-idx], .shadow-panel [data-sent-idx]'))
+      .filter(el => range.intersectsNode(el))
+      .map(el => Number(el.dataset.sentIdx))
+      .filter(i => i >= 0 && sentenceOffsets.value[i] !== undefined)
+    if (hit.length) {
+      const first = Math.min(...hit)
+      const last = Math.max(...hit)
+      if (startG == null) startG = sentenceOffsets.value[first]
+      if (endG == null) endG = sentenceOffsets.value[last] + (article.value?.sentences[last]?.en.length || 0)
+    }
+  }
   if (startG == null || endG == null) {
     const fullText = article.value?.sentences.map(s => s.en).join(' ') || ''
     const idx = fullText.indexOf(text)
@@ -6146,12 +9459,17 @@ function showMenuForSelection() {
   const end = Math.max(startG!, endG!)
   if (end <= start) return
   editMarkMenu.value = null
+  // 跨句、带了中文的选区：文字按原文的起止重新取，只留英文
+  const fullText = article.value?.sentences.map(s => s.en).join(' ') || ''
+  const exact = fullText.slice(start, end).trim()
+  if (exact && exact !== text && (/[\u4e00-\u9fff]/.test(text) || text.includes('\n'))) text = exact
   pendingSel.value = { text, start, end, isSingleWord: /^[A-Za-z']+$/.test(text) }
   pendingSelIsWord.value = pendingSel.value.isSingleWord
   pendingSelDef.value = ''
   pendingSelBaseForm.value = ''
   pendingSelZhText = null
   setAgentSelectionContext(text)
+  openCardForSelection(pendingSel.value)
   const rect = range.getBoundingClientRect()
   markMenu.value = placeMarkMenu(rect.left + rect.width / 2, rect.top, rect.bottom)
   // 渲染后按真实尺寸再贴一次，别停在估算位置上
@@ -6163,6 +9481,11 @@ function showMenuForSelection() {
       if (pendingSel.value?.text === wordAtLookup && meaning?.chinese) {
         pendingSelDef.value = meaning.chinese
         if (meaning.matchedForm.toLowerCase() !== wordAtLookup.toLowerCase()) pendingSelBaseForm.value = meaning.matchedForm
+      }
+      // 划线卡记着这次查到的释义：先画线再涂荧光时 pendingSel 已经清了，卡上的还在
+      const c = card.value
+      if (c?.fill?.text === wordAtLookup && meaning?.chinese) {
+        card.value = { ...c, word: { ...c.word, def: meaning.chinese, base: meaning.matchedForm.toLowerCase() !== wordAtLookup.toLowerCase() ? meaning.matchedForm : '' } }
       }
     })
   }
@@ -6178,6 +9501,17 @@ function onTextSelected() {
   showMenuForSelection()
 }
 
+/**
+ * 手机上长按选词不会产生 mouseup，划线菜单永远弹不出来。
+ * 抬手后等系统把选区定下来（iOS/安卓都要一小会儿）再走同一套逻辑。
+ */
+function onTouchSelected() {
+  setTimeout(() => {
+    const sel = window.getSelection()
+    if (sel && sel.toString().trim()) onTextSelected()
+  }, 350)
+}
+
 /** 划过线的那一段：悬停也查词（单个单词才查，整句标记不弹） */
 function onTokenHover(payload: { text: string; event: MouseEvent | null }) {
   const t = (payload.text || '').trim()
@@ -6187,9 +9521,30 @@ function onTokenHover(payload: { text: string; event: MouseEvent | null }) {
   if (el) hoverLookup(t, el)
 }
 
+/**
+ * 点在划线上：等一小会儿再出这条划线的菜单。
+ * 在划过线的句子里拖选、双击选词时，松手那一下的 click 原来会立刻弹出整句的菜单、把选词菜单顶掉 ——
+ * 句子划了线以后里面的词就再也划不了。现在有选区（拖选过）的不弹；双击的第二下取消第一下排着的菜单。
+ */
+let markClickTimer: ReturnType<typeof setTimeout> | null = null
 function onTokenClick(payload: { text: string; isWord: boolean; markId?: string; event: MouseEvent }) {
   const { markId, event } = payload
+  if (markClickTimer) { clearTimeout(markClickTimer); markClickTimer = null }
+  if (markId === PREVIEW_ID) return
   if (markId) {
+    if (window.getSelection()?.toString().trim() || event.detail > 1) return
+    const target = event.target as HTMLElement
+    markClickTimer = setTimeout(() => {
+      markClickTimer = null
+      if (window.getSelection()?.toString().trim()) return
+      openEditMarkMenu(markId, payload.text, target, event)
+    }, 240)
+    return
+  }
+  onPlainTokenClick(event)
+}
+
+function openEditMarkMenu(markId: string, clickedText: string, target: HTMLElement, event: MouseEvent) {
     markMenu.value = null
     pendingSel.value = null
     pendingSelIsWord.value = false
@@ -6199,31 +9554,57 @@ function onTokenClick(payload: { text: string; isWord: boolean; markId?: string;
      * 编辑菜单也贴着被点的那段标记，不再拿鼠标坐标硬摆。
      * 点在行尾时 clientX + 固定偏移会把菜单甩到很远的位置。
      */
-    const hitRect = (event.target as HTMLElement)?.getBoundingClientRect?.()
+    const hitRect = target?.getBoundingClientRect?.()
+    openCardForMark(markId, target)
     editMarkMenu.value = hitRect
       ? { ...placeMarkMenu(hitRect.left + hitRect.width / 2, hitRect.top, hitRect.bottom), markId }
       : { x: Math.min(event.clientX, window.innerWidth - 190), y: event.clientY + 14, markId }
     if (hitRect) refineMarkMenu(hitRect, 'edit')
     const hitMarkText = article.value?.marks?.find(m => m.id === markId)?.text
-    setAgentSelectionContext(hitMarkText || payload.text)
+    setAgentSelectionContext(hitMarkText || clickedText)
     /**
      * 划过线的单词点下去只出编辑菜单，看不到释义了。
      * 单个词的标记顺带把查词浮层也打开，跟没划线时一样。
      */
-    const marked = (hitMarkText || payload.text || '').trim()
-    if (/^[A-Za-z][A-Za-z'-]*$/.test(marked)) {
-      const el = event.target as HTMLElement
-      if (el) hoverLookup(marked, el)
-    }
+    const marked = (hitMarkText || clickedText || '').trim()
+    if (/^[A-Za-z][A-Za-z'-]*$/.test(marked) && target) hoverLookup(marked, target)
+}
+
+function onPlainTokenClick(event: MouseEvent) {
+  const el = event.target as HTMLElement
+  /*
+   * 跟读模式里点一句是「从这句放」，不是划线：原来点到的词顺手就被一键划线收进了生词（满篇的 to、MAN 就是这么来的）。
+   * 跟读里只查词；要划线就拖选或双击。
+   */
+  if (el.closest('.shadow-panel')) {
+    const w = (el.textContent || '').trim()
+    if (/^[A-Za-z][A-Za-z'-]*$/.test(w)) hoverLookup(w, el)
     return
   }
-  const el = event.target as HTMLElement
   const range = document.createRange()
   range.selectNodeContents(el)
   const sel = window.getSelection()
   sel?.removeAllRanges()
   sel?.addRange(range)
-  nextTick(showMenuForSelection)
+  nextTick(async () => {
+    showMenuForSelection()
+    /**
+     * 一键划线（设置里开）：点一个词就用默认色划上、收进生词、进右边的划线词汇，不再先弹色板再另点星标。
+     * 先等一下释义（快查，几百毫秒），右边那一条才带着中文。拖选短语仍然弹色板。
+     */
+    const p = pendingSel.value
+    // 基础词不一键划：点 to、and 多半是点歪了，照常弹色板
+    if (!quickMark.value || !p?.isSingleWord || isBasicWord(p.text)) return
+    markMenu.value = null
+    try {
+      const m = await quickLookupMeaning(p.text, sentenceTextAtOffset(p.start))
+      if (pendingSel.value === p && m?.chinese) {
+        pendingSelDef.value = m.chinese
+        if (m.matchedForm.toLowerCase() !== p.text.toLowerCase()) pendingSelBaseForm.value = m.matchedForm
+      }
+    } catch { /* 查不到释义也照样划 */ }
+    if (pendingSel.value === p) await confirmMark(defaultHl.value)
+  })
 }
 
 function escapeHtml(s: string): string {
@@ -6234,8 +9615,35 @@ function escapeHtml(s: string): string {
 
 function ensureNotesHtml(raw: string): string {
   if (!raw) return ''
-  if (raw.includes('<')) return raw
+  if (raw.includes('<')) return fixStaleExpand(raw)
   return `<p>${escapeHtml(raw).replace(/\n/g, '<br>')}</p>`
+}
+/**
+ * 「详情」按钮查词时会临时改成「查询中…」并禁用。查到一半笔记被别的操作存了，
+ * 这个中间状态就跟着存进了笔记 —— 再打开时按钮一直是禁用的「查询中…」，点不动（截图里 widespread 下面那条）。
+ * 读笔记时把它复原成能点的「详情 ▸」。
+ */
+function fixStaleExpand(html: string): string {
+  const fixed = html.replace(/\s*<button([^>]*class="note-expand-btn"[^>]*)>([^<]*)<\/button>/g, (_m, attrs: string, label: string) => {
+    let a = attrs.replace(/\sdisabled(="[^"]*")?/g, '')
+    if (!/\stitle=/.test(a)) a += ' title="详情"'
+    // 旧写法「详情 ▸」「详情 ▾」换成箭头；查到一半存下来的「查询中…」「…」复原
+    const lab = /▾/.test(label) ? '▾' : '▸'
+    return `<button${a}>${lab}</button>`
+  })
+  /**
+   * 以前箭头放在一行末尾（「• contribute：贡献；捐献 详情 ▸」），笔记栏一窄就被挤到下一行行首，
+   * 看着像下一个词的、点错。读笔记时挪到单词后面：「• contribute▸：贡献；捐献」。
+   * 一个 <p> 里挤了好几条（中间 <br>）的也逐条挪。
+   */
+  return fixed.replace(/<p>([\s\S]*?)<\/p>/g, (m, inner: string) => {
+    if (!inner.includes('note-expand-btn') || !inner.includes('note-mark-link')) return m
+    const moved = inner.replace(
+      /(<a [^>]*class="note-mark-link"[^>]*>[\s\S]*?<\/a>)((?:(?!<a |<br|<button)[\s\S])*?)(<button[^>]*class="note-expand-btn"[^>]*>[^<]*<\/button>)/g,
+      (_x, link: string, mid: string, btn: string) => link + btn + mid.replace(/\s+$/, '')
+    )
+    return `<p>${moved}</p>`
+  })
 }
 
 /**
@@ -6244,8 +9652,8 @@ function ensureNotesHtml(raw: string): string {
  * 划线时点哪个色块用哪个；不点、或从「收藏单词」这类入口进来的，用这里定的默认色。
  * 之前默认色是写死的 'mist'，想换得改代码。
  */
-const defaultHl = ref(localStorage.getItem('lb-default-hl') || 'sand')
-watch(defaultHl, v => localStorage.setItem('lb-default-hl', v))
+// 和设置页共用一份（highlightPref.ts）：设置里换了默认色，这里马上用新的
+
 
 /**
  * 在译文里找这个词对应的中文。
@@ -6273,10 +9681,28 @@ function findZhForWord(word: string, zhSent: string): string {
  * 只是只能整词、不能划短语。之前收藏那条只放了个光秃秃的词链接，
  * 没有释义也没有「详情」按钮，两边看着像两个功能。
  */
+/** 画线句子在笔记里的一条：整句、带着和正文一样的线 */
+function sentNoteLine(markId: string, text: string, sentIdx: number, localStart: number, style: string, color: string): string {
+  const link = `<a href="#" class="note-mark-link" data-art="${article.value?.id || ''}" data-sent-idx="${sentIdx}" data-mark="${markId}"><span class="ns-line ns-${style} hl-${color}">${escapeHtml(text)}</span></a>`
+  return `<p class="note-sent" data-local-start="${Math.max(0, localStart)}">${link}</p>`
+}
+/** 画线换了颜色、线型：笔记里那一条跟着换 */
+function refreshSentNote(markId: string) {
+  const m = article.value?.marks?.find(x => x.id === markId)
+  if (!m?.style || !notesDraft.value.includes(`data-mark="${markId}"`)) return
+  const box = document.createElement('div')
+  box.innerHTML = notesDraft.value
+  const span = box.querySelector(`[data-mark="${markId}"] .ns-line`)
+  if (!span) return
+  span.className = `ns-line ns-${m.style} hl-${m.color}`
+  notesDraft.value = box.innerHTML
+  syncNotesEditorFromDraft()
+  saveNotes()
+}
 function vocabNoteLine(displayText: string, sentIdx: number, def = '', withExpand = true): string {
-  const link = `<a href="#" class="note-mark-link" data-sent-idx="${sentIdx}">${escapeHtml(displayText)}</a>`
-  const expand = withExpand ? ` <button class="note-expand-btn" data-word="${escapeHtml(displayText)}">详情 ▸</button>` : ''
-  return def ? `<p>• ${link}：${escapeHtml(def)}${expand}</p>` : `<p>• ${link}${expand}</p>`
+  const link = `<a href="#" class="note-mark-link" data-art="${article.value?.id || ''}" data-sent-idx="${sentIdx}">${escapeHtml(displayText)}</a>`
+  const expand = withExpand ? `<button class="note-expand-btn" data-word="${escapeHtml(displayText)}" title="详情">▸</button>` : ''
+  return def ? `<p>• ${link}${expand}：${escapeHtml(def)}</p>` : `<p>• ${link}${expand}</p>`
 }
 
 /**
@@ -6291,27 +9717,65 @@ function vocabNoteLine(displayText: string, sentIdx: number, def = '', withExpan
  *
  * 收藏之前是单向的，点了就没法反悔 —— 划错一个词只能自己去笔记里删。
  */
-async function unmarkWordByText(word: string) {
+/**
+ * 这本书里收藏过这个词没有（查词浮层的星标看它）：这本书哪一章亲手涂过它的荧光就算。
+ * 原形、实际词形都认（arrive / arrives）。不在书里的单篇只看它自己。
+ * ~~看词库里的 status~~（2026-12-06 用户：别的文章收过、词库里有的词在这本书里不算收藏过，
+ * 星不该亮着、要先取消再收藏才能划线；应该没有星，直接点星就收藏、划上）。
+ */
+function wordKeysOf(text: string): Set<string> {
+  const k = hlKey(text)
+  return new Set([k, ...lookupCandidates(k).map(x => x.toLowerCase())])
+}
+function bookOrSelf(): Article[] {
+  const list = bookHlArticles()
+  return list.length ? list : (article.value ? [article.value] : [])
+}
+function sameWordAs(m: ArticleMark, want: Set<string>): boolean {
+  if (!isFillMark(m) || m.group) return false
+  for (const k of wordKeysOf(m.text)) if (want.has(k)) return true
+  return false
+}
+function collectedInBook(word: string, surface = ''): boolean {
+  const want = new Set([word, surface].filter(Boolean).map(hlKey))
+  if (!want.size) return false
+  return bookOrSelf().some(c => (c.marks || []).some(m => !isAutoMark(m) && sameWordAs(m, want)))
+}
+
+/**
+ * 取消收藏（查词浮层再点一下星）：这本书里这个词的荧光都撤掉，这一章笔记里那条也删。
+ * 词库：只有这本书里收进来的（来源是这本书的某一章）才改回未收藏，别处收的不动。
+ */
+async function unmarkWordByText(word: string, surface = '') {
   const a = article.value
   if (!a || !word) return
-  const w = word.trim().toLowerCase()
-
-  const hit = (a.marks || []).find(m => m.text.toLowerCase() === w)
-  if (!hit) return
-
-  await readerStore.saveArticle({ ...a, marks: (a.marks || []).filter(m => m.id !== hit.id) })
-
-  // 笔记里对应那条也删掉，不然笔记和正文对不上
-  const entries = getVocabEntries(notesDraft.value)
-    .filter(e => !new RegExp(`>${hit.text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}</a>`, 'i').test(e.entryHtml))
-  notesDraft.value = setVocabEntries(notesDraft.value, entries)
-  syncNotesEditorFromDraft()
-  stashNotePage()
-  await readerStore.saveArticle({
-    ...article.value!,
-    notes: chapterCount.value > 1 ? article.value!.notes : notesDraft.value,
-    chapterNotes: chapterCount.value > 1 ? article.value!.chapterNotes : undefined
-  })
+  const want = new Set([word, surface].filter(Boolean).map(hlKey))
+  const gone = (a.marks || []).filter(m => sameWordAs(m, want))
+  for (const c of bookOrSelf()) {
+    if (c.id === a.id) continue
+    const rest = (c.marks || []).filter(m => !sameWordAs(m, want))
+    if (rest.length !== (c.marks || []).length) await readerStore.saveArticle({ ...c, marks: rest })
+  }
+  if (gone.length) {
+    await readerStore.saveArticle({ ...a, marks: (a.marks || []).filter(m => !gone.includes(m)) })
+    // 笔记里对应那条也删掉，不然笔记和正文对不上
+    const texts = gone.map(m => m.text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    const entries = getVocabEntries(notesDraft.value).filter(e => !texts.some(t => new RegExp(`>${t}</a>`, 'i').test(e.entryHtml)))
+    notesDraft.value = setVocabEntries(notesDraft.value, entries)
+    syncNotesEditorFromDraft()
+    stashNotePage()
+    await readerStore.saveArticle({
+      ...article.value!,
+      notes: chapterCount.value > 1 ? article.value!.notes : notesDraft.value,
+      chapterNotes: chapterCount.value > 1 ? article.value!.chapterNotes : undefined
+    })
+  }
+  const titles = new Set([a.title, currentBook.value?.title, ...bookChapters.value.map(c => c.title)].filter(Boolean).map(t => `阅读：${t}`))
+  for (const w of wordStore.words) {
+    if (w.status === 'unknown' && want.has(hlKey(w.word)) && titles.has((w.source || '').trim())) {
+      try { await wordStore.updateWordFields(w.id, { status: 'unmarked' } as any) } catch { /* 不影响取消 */ }
+    }
+  }
 }
 
 /**
@@ -6326,8 +9790,9 @@ async function markWordByText(word: string, surface = '') {
   const w = word.trim()
   if (!w) return
 
-  // 已经划过就不重复划
-  if ((a.marks || []).some(m => m.text.toLowerCase() === w.toLowerCase())) return
+  // 这一章已经亲手划过就不重复划（自动划上的、别的章划的不算：点星就在这一章划上、记进这一章笔记）
+  const want = new Set([w, surface].filter(Boolean).map(hlKey))
+  if ((a.marks || []).some(m => !isAutoMark(m) && sameWordAs(m, want))) return
 
   /**
    * 原形和实际词形都要试。
@@ -6375,7 +9840,7 @@ async function markWordByText(word: string, surface = '') {
     text: shown,
     sentIdx,
     localStart,
-    localEnd: localStart + w.length,
+    localEnd: localStart + hitLen,
     start: 0,
     end: 0,
     color: defaultHl.value,
@@ -6383,7 +9848,8 @@ async function markWordByText(word: string, surface = '') {
     zhText: zhHit || undefined,
     createdAt: new Date().toISOString()
   }
-  await readerStore.saveArticle({ ...a, marks: [...(a.marks || []), mark] })
+  // 打开时自动划上的同一个词换成这条亲手划的（不然同一处叠两条）
+  await readerStore.saveArticle({ ...a, marks: [...(a.marks || []).filter(m => !(isAutoMark(m) && sameWordAs(m, want))), mark] })
 
   /**
    * 划线就当收藏：查词浮层的星标看的是词库里的 status，
@@ -6421,7 +9887,7 @@ async function markWordByText(word: string, surface = '') {
   })
 }
 
-async function confirmMark(color = defaultHl.value, skipNotesLine = false) {
+async function confirmMark(color = defaultHl.value, skipNotesLine = false, style: MarkStyle = '') {
   if (!pendingSel.value || !article.value) return
   const { text, start, end } = pendingSel.value
   /**
@@ -6441,7 +9907,8 @@ async function confirmMark(color = defaultHl.value, skipNotesLine = false) {
   pendingSelZhText = null
   window.getSelection()?.removeAllRanges()
 
-  const existed = (article.value.marks || []).find(m => m.start === start && m.end === end)
+  // 同一段字上荧光和画线可以各有一条：找已有的只找同一类
+  const existed = (article.value.marks || []).find(m => m.start === start && m.end === end && !!m.style === !!style)
   const markId = existed?.id || `mk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
   const offsets = sentenceOffsets.value
   const anchorIdx = (article.value.sentences || []).findIndex((s, i) => {
@@ -6453,7 +9920,14 @@ async function confirmMark(color = defaultHl.value, skipNotesLine = false) {
   let localEnd = anchorIdx >= 0
     ? Math.min(article.value.sentences[anchorIdx].en.length, end - anchorBStart)
     : 0
-  if (anchorIdx >= 0) {
+  // 画线跨了句：记下最后一句和终点（荧光不跨句）
+  let endIdx = anchorIdx
+  if (style && anchorIdx >= 0) {
+    for (let k = anchorIdx + 1; k < offsets.length; k++) if (offsets[k] < end) endIdx = k; else break
+  }
+  const multi = endIdx > anchorIdx
+  const endLocal = multi ? Math.min(article.value.sentences[endIdx].en.length, end - offsets[endIdx]) : undefined
+  if (anchorIdx >= 0 && !multi) {
     const sentText = article.value.sentences[anchorIdx].en
     if (sentText.slice(localStart, localEnd) !== text) {
       const foundIdx = sentText.indexOf(text)
@@ -6463,19 +9937,64 @@ async function confirmMark(color = defaultHl.value, skipNotesLine = false) {
       }
     }
   }
+  // 画线差不多盖住整句：中文整句也画上
+  const anchorSent = anchorIdx >= 0 ? article.value.sentences[anchorIdx] : null
+  const wholeZh = style && !multi && anchorSent?.zh && (localEnd - localStart) >= anchorSent.en.trim().length * 0.8 ? anchorSent.zh : ''
   const marks = existed
-    ? (article.value.marks || []).map(m => (m.id === existed.id ? { ...m, color } : m))
+    ? (article.value.marks || []).map(m => (m.id === existed.id ? { ...m, color, ...(style ? { style } : {}) } : m))
     : [
         ...(article.value.marks || []),
         {
           id: markId, text, start, end, sentIdx: anchorIdx, localStart, localEnd, color, note: '',
+          ...(style ? { style } : {}),
+          ...(multi ? { endSentIdx: endIdx, endLocal } : {}),
           zhText: knownZhText
-            || (anchorIdx >= 0 ? findZhForWord(text, article.value.sentences[anchorIdx]?.zh || '') : '')
+            || wholeZh
+            || (anchorIdx >= 0 && !style ? findZhForWord(text, article.value.sentences[anchorIdx]?.zh || '') : '')
             || undefined,
           createdAt: new Date().toISOString()
         }
       ]
   await readerStore.saveArticle({ ...article.value, marks })
+  /*
+   * 句子画线：不收词，但记进笔记 —— 整句一条，样子和正文里的线一样，下面可以接着写这句的知识点、语法分析。
+   * ~~画结构的线只画、不进笔记~~（2026-11-21 用户：句子划线也要直接记到右边笔记页）
+   */
+  if (style) {
+    if (existed) refreshSentNote(existed.id)
+    else if (!skipNotesLine && anchorIdx >= 0) {
+      notesDraft.value = insertVocabEntry(notesDraft.value, sentNoteLine(markId, text, anchorIdx, localStart, style, color), anchorIdx, localStart)
+      syncNotesEditorFromDraft()
+      saveNotes()
+    }
+    return
+  }
+
+  /*
+   * 句型：新涂的是 that / than / but also 这种连接词，同一句前面有同色的荧光 → 合成一个句型（so … that），
+   * 全书里按句型标。连接词本身不收进生词，笔记里记一条句型。
+   */
+  if (!existed && anchorIdx >= 0 && !multi) {
+    const cur = article.value!
+    const fresh = (cur.marks || []).find(m => m.id === markId)
+    const parts = fresh ? patternPartsFor(cur.marks || [], fresh, isAutoMark, cur.sentences[anchorIdx]?.en || '') : null
+    if (parts) {
+      const group = parts.find(p => p.group)?.group || `pg-${Date.now().toString(36)}`
+      const key = patternKeyOf(parts.map(p => p.text))
+      const ids = new Set(parts.map(p => p.id))
+      const isNew = !parts.some(p => p.group)
+      await readerStore.saveArticle({ ...cur, marks: (cur.marks || []).map(m => (ids.has(m.id) || m.group === group ? { ...m, group, pattern: key } : m)) })
+      if (isNew && !skipNotesLine) {
+        notesDraft.value = insertVocabEntry(notesDraft.value, vocabNoteLine(key, anchorIdx, '', false), anchorIdx)
+        syncNotesEditorFromDraft()
+        saveNotes()
+      }
+      toast(`组成句型「${key}」，这本书里同样的句型都标上了`, 'ok')
+      return
+    }
+  }
+  // 全书同一个词 / 短语：最后涂的颜色算数，别处涂过的跟着换
+  if (isSpreadable(text)) await recolorBookKey(hlKey(text), color, false)
 
   if (!existed && !skipNotesLine) {
     notesDraft.value = insertVocabEntry(
@@ -6488,7 +10007,18 @@ async function confirmMark(color = defaultHl.value, skipNotesLine = false) {
   }
 
   if (!existed && !knownZhText) findZhCounterpart(markId, text, start)
-  if (!existed) autoCollectMarkAsVocab(text)
+  if (!existed) {
+    /**
+     * 划线 = 收藏：选色划下去这一下就收进生词（星标亮），不用再去查词浮层里另点一次星。
+     * 原来这条路只进词表、不改 status，星是灭的，看着像「划了但没收」。
+     */
+    // 收进生词只收单词和四个词以内的短语；长的（is an important part of 这种句型）只记笔记
+    if (isVocabbable(text)) await autoCollectMarkAsVocab(text)
+    if (wasWord) {
+      const hit = lookupCandidates(baseForm || text).map(c => wordStore.words.find(x => x.word.toLowerCase() === c.toLowerCase())).find(Boolean)
+      if (hit && hit.status !== 'unknown') { try { await wordStore.updateWordFields(hit.id, { status: 'unknown' } as any) } catch { /* 不影响划线 */ } }
+    }
+  }
 }
 
 function onZhSentenceClick(i: number, event: MouseEvent) {
@@ -6502,6 +10032,7 @@ function onZhSentenceClick(i: number, event: MouseEvent) {
   pendingSelDef.value = ''
   pendingSelZhText = sentence.zh || null
   setAgentSelectionContext(sentence.zh ? `${sentence.en}\n${sentence.zh}` : sentence.en)
+  openCardForSelection(pendingSel.value)
   markMenu.value = placeMarkMenu(event.clientX, event.clientY - 4, event.clientY + 4)
 }
 
@@ -6530,23 +10061,64 @@ async function findZhCounterpart(markId: string, enText: string, globalStart: nu
   }
 }
 
-function copySelection() {
-  if (pendingSel.value) navigator.clipboard?.writeText(pendingSel.value.text).catch(() => {})
-  markMenu.value = null
-  pendingSel.value = null
-  pendingSelIsWord.value = false
-  pendingSelDef.value = ''
-  pendingSelZhText = null
-}
-
 async function analyzeSentenceGrammar() {
   if (!pendingSel.value || !article.value || !aiReady.value) return
   const text = pendingSel.value.text
-  await confirmMark(defaultHl.value, true)
+  // 句子画线（菜单里选的颜色、设置里的线型）并记进笔记，分析挂在那句下面；单词照旧荧光
+  if (selIsSentence.value) await confirmMark(cardLineColor.value, false, cardLineStyle.value)
+  else await confirmMark(defaultHl.value)
   const justCreated = (article.value.marks || []).slice().reverse().find(m => m.text === text)
-  const sentIdx = justCreated?.sentIdx ?? -1
+  await grammarNote(text, justCreated?.sentIdx ?? -1, justCreated?.id)
+}
+
+/** 已经划过线的：菜单里照样能复制、语法分析（原来点开已有的划线只有颜色和删除） */
+function copyMarkText(id: string) {
+  const t = article.value?.marks?.find(m => m.id === id)?.text || spreadMarks.get(id)?.text
+  if (t) navigator.clipboard?.writeText(t).catch(() => {})
+  editMarkMenu.value = null
+}
+async function analyzeMarkGrammar(id: string) {
+  const m = article.value?.marks?.find(x => x.id === id)
+  const sp = spreadMarks.get(id)
+  editMarkMenu.value = null
+  if (m?.text && aiReady.value) await grammarNote(m.text, m.sentIdx ?? -1, m.id)
+  else if (sp && aiReady.value) await grammarNote(sp.text, sp.sentIdx)
+}
+
+/** 语法分析记进笔记：先写一行「分析中…」，AI 回来换成讲解 */
+async function grammarNote(text: string, sentIdx: number, markId?: string) {
+  if (!article.value) return
+  /*
+   * 笔记里有这句（画线的句子）或这个词的一条：分析挂在它下面。
+   * 原来一律接在笔记最后，跟它讲的那句隔着一整页。
+   */
+  const lower = text.trim().toLowerCase()
+  const isMine = (e: NoteEntry) => (markId && e.head.includes(`data-mark="${markId}"`)) || (e.sentIdx === sentIdx && entryWord(e).toLowerCase() === lower)
+  const gid = `g${Date.now().toString(36)}`
+  const loading = `<p class="note-grammar" data-gid="${gid}">语法分析中…</p>`
+  const attached = appendUnderEntry(notesDraft.value, isMine, loading)
+  if (attached != null) {
+    notesDraft.value = attached
+    syncNotesEditorFromDraft()
+    saveNotes()
+    let done = ''
+    try {
+      const result = await askAi(`请对下面这句英语的语法结构做简明讲解（句子成分、从句类型、特殊语法点等），用中文说明，2-4句话，不要客套话：\n\n${text}`)
+      done = `<div class="note-grammar">${escapeHtml(result).replace(/\n/g, '<br>')}</div>`
+    } catch (e) {
+      done = `<p class="note-grammar">${escapeHtml(e instanceof AiError ? e.message : '分析失败')}</p>`
+    }
+    const box = document.createElement('div')
+    box.innerHTML = notesDraft.value
+    const slot = box.querySelector(`[data-gid="${gid}"]`)
+    if (slot) { slot.outerHTML = done; notesDraft.value = box.innerHTML }
+    else notesDraft.value = appendUnderEntry(notesDraft.value, isMine, done) ?? notesDraft.value + done
+    syncNotesEditorFromDraft()
+    saveNotes()
+    return
+  }
   const shownText = text.length > 40 ? text.slice(0, 40) + '…' : text
-  const linkedText = `<a href="#" class="note-mark-link" data-sent-idx="${sentIdx}">${escapeHtml(shownText)}</a>`
+  const linkedText = `<a href="#" class="note-mark-link" data-art="${article.value?.id || ''}" data-sent-idx="${sentIdx}">${escapeHtml(shownText)}</a>`
   const loadingLine = `<p>• 语法分析：${linkedText}（分析中…）</p>`
   notesDraft.value = notesDraft.value + loadingLine
   syncNotesEditorFromDraft()
@@ -6563,17 +10135,302 @@ async function analyzeSentenceGrammar() {
   saveNotes()
 }
 
+/**
+ * 收藏过的词（生词本里「不认识」的，查词浮层星标是亮的那些）：打开一章时在这一章里也划上、笔记里也记一条。
+ * 原来只在点星的那一刻划一次 —— 换到别的章，星是亮的、正文没线、笔记没有，要先点掉再点一次才划得上。
+ * 每个词在这一篇划第一次出现的地方；手动删掉的记在 autoMarkSkip，不再划回来。
+ */
+/*
+ * 2026-11-21 改口径：~~词库里 status = unknown 的都算收藏~~ —— 练习里错两次的词也是 unknown（听写错个 to 就算），
+ * 打开哪章都给划上，用户截图里 to / and / MAN 满篇荧光。现在只认阅读里来的：
+ *   - 在阅读里收藏的（查词浮层点星、划线收进来的，词条来源写着「阅读…」）
+ *   - 同一本书别的章亲手划过的（自动划上去的不算，不然一个误划会一章传一章）
+ * 基础词一律不算。
+ */
+const collectedMap = computed(() => {
+  const m = new Map<string, string>()
+  const add = (raw: string) => {
+    const t = (raw || '').trim()
+    if (!t || !isVocabbable(t) || isBasicWord(t) || m.has(t.toLowerCase())) return
+    m.set(t.toLowerCase(), t)
+  }
+  /*
+   * 只认在这本书里收的（词条来源是「阅读：<这本书某一章的标题>」）。
+   * ~~阅读里收的都算~~（2026-12-06 用户：荧光只在这本书之内跟着标，其他的书不触发）。
+   */
+  const titles = new Set([article.value?.title, currentBook.value?.title, ...bookChapters.value.map(c => c.title)].filter(Boolean).map(t => `阅读：${t}`))
+  for (const w of wordStore.words) if (w.status === 'unknown' && titles.has((w.source || '').trim())) add(w.word)
+  for (const c of bookChapters.value) {
+    if (c.id === article.value?.id) continue
+    for (const mk of c.marks || []) if (isFillMark(mk) && !isAutoMark(mk)) add(mk.text)
+  }
+  return m
+})
+/** 这段字对应的收藏词（按原形找：contributes → contribute），没有返回空 */
+function collectedWordOf(text: string): string {
+  for (const c of lookupCandidates(text || '')) {
+    const w = collectedMap.value.get(c.toLowerCase())
+    if (w) return w.toLowerCase()
+  }
+  return ''
+}
+/**
+ * 清掉误划的线（每篇打开时一次）：
+ *   - 基础词（to、and、MAN…）的荧光，没写过笔记的
+ *   - 以前按老口径自动划上、现在已经不算学过的词（练习里错过的 walk 这种）
+ * 笔记里对应的词条：下面没写东西的一起删，写过东西的留着。这一章生词分类里的这些词也拿掉。
+ */
+const purgedArticles = new Set<string>()
+async function purgeStrayMarks(id: string) {
+  const a = article.value
+  // 词库还没载入时 collectedWordOf 全是空：这时不清，免得把真学过的词当误划删掉
+  if (!a || a.id !== id || purgedArticles.has(id) || !a.marks?.length || !wordStore.words.length) return
+  purgedArticles.add(id)
+  const stray = a.marks.filter(m => isFillMark(m) && !m.group && !String(m.note || '').trim() && (
+    isBasicWord(m.text) || (isAutoMark(m) && !collectedWordOf(m.text))
+  ))
+  if (!stray.length) return
+  const gone = new Set(stray.map(m => m.text.trim().toLowerCase()))
+  await readerStore.saveArticle({ ...a, marks: a.marks.filter(m => !stray.includes(m)) })
+  const before = notesDraft.value
+  notesDraft.value = dropNoteEntries(notesDraft.value, e => {
+    const w = entryWord(e).toLowerCase()
+    return gone.has(w) && !e.tail.trim() && (e.art === '' || e.art === id)
+  })
+  if (notesDraft.value !== before) { syncNotesEditorFromDraft(); saveNotes() }
+  const t = vocabTarget.value
+  if (t && t.listId !== t.rootId) {
+    const list = wordStore.groups.find(g => g.id === t.listId)
+    for (const w of wordStore.words) {
+      if (list?.wordIds.includes(w.id) && gone.has(w.word.toLowerCase()) && isBasicWord(w.word)) {
+        try { await wordStore.removeWordFromGroup(w.id, t.listId) } catch { /* 拿不掉不影响划线 */ }
+      }
+    }
+  }
+  toast(`已清除 ${stray.length} 处误划`)
+}
+
+/**
+ * 全书同色荧光（shared/core/bookHighlight.ts）的来源：这本书各章亲手涂的荧光，当前这章用最新的数据。
+ * 不在书里的单篇只看它自己。别的书一概不算。
+ */
+function bookHlArticles(): Article[] {
+  const a = article.value
+  if (!a || a.isBook) return []
+  const list = bookChapters.value.map(c => (c.id === a.id ? a : c))
+  if (!list.some(c => c.id === a.id)) list.push(a)
+  return list
+}
+const bookHlIndex = computed(() => buildBookHlIndex(bookHlArticles(), isAutoMark))
+/** 正文里跟着标出来的那几处（id 以 hl~ 开头，不是真的划线）：点了出菜单时要知道它是哪个词、来自哪一条 */
+const spreadMarks = new Map<string, { key: string; sentIdx: number; start: number; text: string; source: HlSource; pattern: boolean }>()
+const isSpreadId = (id?: string | null) => !!id && id.startsWith('hl~')
+
+/** 全书里这个词（或句型）亲手涂的几处都换成同一个颜色：最后选的颜色算数 */
+async function recolorBookKey(key: string, color: string, isPattern: boolean) {
+  const now = new Date().toISOString()
+  for (const c of bookHlArticles()) {
+    const cur = c.id === article.value?.id ? article.value! : c
+    let changed = false
+    const marks = (cur.marks || []).map(m => {
+      if (m.style) return m
+      const hit = isPattern ? m.pattern === key : (!m.pattern && hlKey(m.text) === key)
+      if (!hit || m.color === color) return m
+      changed = true
+      return { ...m, color, colorAt: now }
+    })
+    if (changed) await readerStore.saveArticle({ ...cur, marks })
+  }
+}
+
+/** 跟着标出来的某一处：只在这一章去掉这一处（来源和别处不动） */
+async function skipSpreadMark(id: string) {
+  const sp = spreadMarks.get(id)
+  const a = article.value
+  editMarkMenu.value = null
+  if (!sp || !a) return
+  const k = `${sp.key}@${sp.sentIdx}:${sp.start}`
+  await readerStore.saveArticle({ ...a, hlSkip: [...new Set([...(a.hlSkip || []), k])] })
+}
+
+/** 全书都去掉：这本书里这个词 / 句型涂的荧光（亲手的、自动划上的）一起删，笔记不动 */
+async function removeBookKey(id: string) {
+  const sp = spreadMarks.get(id)
+  const real = article.value?.marks?.find(m => m.id === id)
+  editMarkMenu.value = null
+  const key = sp?.key || (real ? real.pattern || hlKey(real.text) : '')
+  const isPattern = sp ? sp.pattern : !!real?.pattern
+  if (!key) return
+  const hits = (m: ArticleMark) => !m.style && (isPattern ? m.pattern === key : (!m.pattern && hlKey(m.text) === key))
+  const list = bookHlArticles()
+  const n = list.reduce((x, c) => x + ((c.id === article.value?.id ? article.value! : c).marks || []).filter(hits).length, 0)
+  if (n > 1 && !confirm(`全书去掉「${key}」的荧光？共 ${n} 处涂过的会一起删掉（笔记不动）。`)) return
+  for (const c of list) {
+    const cur = c.id === article.value?.id ? article.value! : c
+    if (!(cur.marks || []).some(hits)) continue
+    await readerStore.saveArticle({ ...cur, marks: (cur.marks || []).filter(m => !hits(m)) })
+  }
+  toast(`已全书去掉「${key}」`)
+}
+
+/** 拆开句型：那几段变回各自单独的荧光（不再全书按句型标） */
+async function ungroupPattern(id: string) {
+  editMarkMenu.value = null
+  const sp = spreadMarks.get(id)
+  const artId = sp?.source.artId || article.value?.id
+  const real = article.value?.marks?.find(m => m.id === id)
+  const group = real?.group || (sp ? bookHlArticles().find(c => c.id === artId)?.marks?.find(m => m.id === sp.source.markId)?.group : '')
+  const target = artId === article.value?.id ? article.value : bookHlArticles().find(c => c.id === artId)
+  if (!group || !target) return
+  await readerStore.saveArticle({
+    ...target,
+    marks: (target.marks || []).map(m => {
+      if (m.group !== group) return m
+      const { group: _g, pattern: _p, ...rest } = m
+      return rest
+    })
+  })
+}
+
+let autoMarking = ''
+async function syncCollectedMarks() {
+  await outlineUpgrade
+  await notesSplit
+  await nextTick()
+  if (article.value) await purgeStrayMarks(article.value.id)
+  const a = article.value
+  if (!a || a.isBook || !a.sentences?.length || autoMarking === a.id || !collectedMap.value.size) return
+  autoMarking = a.id
+  try {
+    const done = new Set((a.autoMarkSkip || []).map(x => x.toLowerCase()))
+    for (const m of a.marks || []) if (isFillMark(m)) done.add(collectedWordOf(m.text) || m.text.trim().toLowerCase())
+    const phrases = [...collectedMap.value.keys()].filter(k => /\s/.test(k) && !done.has(k))
+    const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const add: ArticleMark[] = []
+    const make = (i: number, at: number, surface: string, w: string): ArticleMark => ({
+      id: `mk-${Date.now().toString(36)}-${add.length}-${Math.random().toString(36).slice(2, 5)}`,
+      text: surface, sentIdx: i, localStart: at, localEnd: at + surface.length, start: 0, end: 0,
+      color: bookHlIndex.value.words.get(hlKey(surface))?.color || bookHlIndex.value.words.get(w)?.color || defaultHl.value,
+      note: '', zhText: findZhForWord(w, a.sentences[i].zh || '') || undefined,
+      auto: true, createdAt: new Date().toISOString()
+    })
+    a.sentences.forEach((s, i) => {
+      const en = s.en || ''
+      if (s.label || !/[A-Za-z]{2}/.test(en)) return
+      for (const p of phrases) {
+        if (done.has(p)) continue
+        const hit = new RegExp(`\\b${esc(p)}\\b`, 'i').exec(en)
+        if (hit) { done.add(p); add.push(make(i, hit.index, hit[0], p)) }
+      }
+      const tok = /[A-Za-z]+(?:['’-][A-Za-z]+)*/g
+      for (let t = tok.exec(en); t; t = tok.exec(en)) {
+        const w = collectedWordOf(t[0])
+        if (!w || done.has(w)) continue
+        const at = t.index
+        if (add.some(x => x.sentIdx === i && at < x.localEnd! && at + t![0].length > x.localStart!)) continue
+        done.add(w)
+        add.push(make(i, at, t[0], w))
+      }
+    })
+    if (!add.length) return
+    const cur = article.value
+    if (!cur || cur.id !== a.id) return
+    await readerStore.saveArticle({ ...cur, marks: [...(cur.marks || []), ...add] })
+    // 笔记：这一章还没有这个词的词条才加；别的章记过的整条带过来（释义、展开过的详情都在），没有才新写一条
+    const linkOf = (h: string) => (/class="note-mark-link"[^>]*>([^<]*)<\/a>/.exec(h)?.[1] || '').trim().toLowerCase()
+    const elsewhere = new Map<string, string>()
+    bookChapters.value.forEach((c, k) => {
+      if (c.id === a.id) return
+      for (const e of getVocabEntries(readNotePage(k))) {
+        const w = collectedWordOf(linkOf(e.entryHtml)) || linkOf(e.entryHtml)
+        if (w && !elsewhere.has(w)) elsewhere.set(w, e.entryHtml)
+      }
+    })
+    const mine = new Set(getVocabEntries(notesDraft.value).map(e => collectedWordOf(linkOf(e.entryHtml)) || linkOf(e.entryHtml)))
+    for (const m of add) {
+      const w = collectedWordOf(m.text)
+      if (!w || mine.has(w)) continue
+      mine.add(w)
+      const shown = collectedMap.value.get(w) || m.text
+      const inherited = elsewhere.get(w)
+      const line = inherited
+        ? inherited
+            .replace(/data-art="[^"]*"/, `data-art="${a.id}"`)
+            .replace(/data-sent-idx="-?\d+"/, `data-sent-idx="${m.sentIdx}"`)
+            .replace(/<p data-local-start="\d+">/, '<p>')
+        : vocabNoteLine(shown, m.sentIdx!, wordStore.words.find(x => x.word.toLowerCase() === w)?.meanings?.find(x => x.chinese)?.chinese || '', true)
+      notesDraft.value = insertVocabEntry(notesDraft.value, line, m.sentIdx!, m.localStart!)
+    }
+    syncNotesEditorFromDraft()
+    saveNotes()
+    // 收进这一章的生词分类
+    for (const m of add) await autoCollectMarkAsVocab(collectedMap.value.get(collectedWordOf(m.text)) || m.text)
+    toast(`已划线 ${add.length} 个学过的词`)
+  } catch (e) {
+    console.warn('[划线] 收藏词自动划线失败：', e)
+  } finally {
+    autoMarking = ''
+  }
+}
+
 async function deleteMark(id: string) {
   if (!article.value) return
-  const marks = (article.value.marks || []).filter(m => m.id !== id)
-  await readerStore.saveArticle({ ...article.value, marks })
+  if (isSpreadId(id)) return skipSpreadMark(id)
+  const gone = article.value.marks?.find(m => m.id === id)
+  // 句型的一段：同一组几段一起删
+  const ids = new Set(gone?.group ? (article.value.marks || []).filter(m => m.group === gone.group).map(m => m.id) : [id])
+  const marks = (article.value.marks || []).filter(m => !ids.has(m.id))
+  // 收藏过的词是打开时自动划上的：在这一篇里删掉了就记下来，下次不再划回来
+  const w = gone && isFillMark(gone) ? collectedWordOf(gone.text) : ''
+  const skip = w ? [...new Set([...(article.value.autoMarkSkip || []), w])] : article.value.autoMarkSkip
+  await readerStore.saveArticle({ ...article.value, marks, ...(skip ? { autoMarkSkip: skip } : {}) })
   editMarkMenu.value = null
+  // 画线的句子：笔记里那条下面没写东西就一起删，写过就留着
+  if (gone?.style && notesDraft.value.includes(`data-mark="${id}"`)) {
+    const next = dropNoteEntries(notesDraft.value, e => e.head.includes(`data-mark="${id}"`) && !e.tail.trim())
+    if (next !== notesDraft.value) { notesDraft.value = next; syncNotesEditorFromDraft(); saveNotes() }
+  }
+}
+
+/**
+ * 换样子：荧光 ↔ 直线 / 双线 / 波浪线。
+ * 画线换成荧光就是划线收藏：进笔记、收进生词（和新划一条荧光一样）；荧光换成画线，笔记里那条留着不动。
+ */
+async function setMarkStyle(id: string, style: MarkStyle) {
+  if (isSpreadId(id)) return
+  const a = article.value
+  const m = a?.marks?.find(x => x.id === id)
+  if (!a || !m || (m.style || '') === style) return
+  const { style: _old, ...rest } = m
+  await readerStore.saveArticle({ ...a, marks: (a.marks || []).map(x => (x.id === id ? (style ? { ...rest, style } : rest) : x)) })
+  if (style) refreshSentNote(id)
+  if (style || !m.text) return
+  const idx = m.sentIdx ?? -1
+  const has = getVocabEntries(notesDraft.value).some(e => e.sentIdx === idx && e.entryHtml.includes(`>${escapeHtml(m.text)}</a>`))
+  if (!has) {
+    const entry = wordStore.words.find(x => x.word.toLowerCase() === m.text.toLowerCase())
+    notesDraft.value = insertVocabEntry(notesDraft.value, vocabNoteLine(entry?.word || m.text, idx, entry?.meanings?.find(x => x.chinese)?.chinese || '', isVocabbable(m.text)), idx, m.localStart ?? -1)
+    syncNotesEditorFromDraft()
+    saveNotes()
+  }
+  await autoCollectMarkAsVocab(m.text)
 }
 
 async function setMarkColor(id: string, color: string) {
   if (!article.value) return
-  const marks = (article.value.marks || []).map(m => (m.id === id ? { ...m, color } : m))
+  // 跟着标出来的那一处：改的是全书这个词 / 句型的颜色
+  if (isSpreadId(id)) {
+    const sp = spreadMarks.get(id)
+    if (sp) await recolorBookKey(sp.key, color, sp.pattern)
+    return
+  }
+  const m = article.value.marks?.find(x => x.id === id)
+  const now = new Date().toISOString()
+  const marks = (article.value.marks || []).map(x => (x.id === id || (m?.group && x.group === m.group) ? { ...x, color, colorAt: now } : x))
   await readerStore.saveArticle({ ...article.value, marks })
+  // 荧光：全书同一个词 / 句型跟着换成这个颜色（画线只改这一条）
+  if (m && isFillMark(m)) await recolorBookKey(m.pattern || hlKey(m.text), color, !!m.pattern)
+  refreshSentNote(id)
 }
 
 /** 记书签：读到哪一章就存哪一章，下次打开自动回到这里 */
@@ -6605,9 +10462,79 @@ function jumpToChapter(sentenceIndex: number) {
   onStudyJump(sentenceIndex)
 }
 
+/* ---------- 章内大纲（腾讯文档那种）：导航栏目录里当前这一章下面，带层级、能收起、点了跳 ---------- */
+/** 收起着的大纲条目，键是「文章 id:句号」：目录里每一章的大纲都能单独收起 */
+const outlineFold = ref(new Set<string>())
+function toggleOutlineFold(articleId: string, si: number) {
+  const k = `${articleId}:${si}`
+  const next = new Set(outlineFold.value)
+  if (next.has(k)) next.delete(k)
+  else next.add(k)
+  outlineFold.value = next
+}
+/** 一篇的大纲行：层级、有没有下级、是不是被上级收起了。没层级的旧章节就是平铺的一层 */
+function outlineRowsOf(a: Pick<Article, 'id' | 'chapters'> | null | undefined) {
+  const list = a?.chapters || []
+  let hideBelow = Infinity
+  return list.map((ch, k) => {
+    const lv = ch.level || 1
+    if (lv <= hideBelow) hideBelow = Infinity
+    const hidden = lv > hideBelow
+    const hasKids = (list[k + 1]?.level || 1) > lv
+    const folded = hasKids && outlineFold.value.has(`${a!.id}:${ch.sentenceIndex}`)
+    if (!hidden && folded) hideBelow = lv
+    return { ...ch, lv, hasKids, folded, hidden }
+  })
+}
+const outlineRows = computed(() => outlineRowsOf(article.value))
+/** 跳到大纲里的一个小标题。不换版式（jumpToChapter 会切成单句对照、翻笔记页，那是旧的分章用的） */
+function jumpToOutline(si: number) {
+  activeChapter.value = si
+  rememberChapter(si)
+  if (viewSubMode.value !== 'read') viewSubMode.value = 'read'
+  nextTick(() => {
+    const el = document.getElementById(`sent-${si}`)
+    if (!el) return
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    el.classList.add('jump-flash')
+    setTimeout(() => el.classList.remove('jump-flash'), 1600)
+  })
+}
+function onOutlineClick(o: { sentenceIndex: number; level?: number }) {
+  if (o.level) jumpToOutline(o.sentenceIndex)
+  else jumpToChapter(o.sentenceIndex)
+}
+/** 目录里点别的章的小标题：先换到那一章，再跳 */
+async function onTreeOutlineClick(idx: number, o: { sentenceIndex: number; level?: number }) {
+  if (idx !== bookIndex.value) await gotoBookChapter(idx)
+  onOutlineClick(o)
+}
+/** 滚动时高亮正在看的那一节：最后一个已经滚到顶部附近的小标题 */
+let spyRaf = 0
+function onOutlineScroll() {
+  if (spyRaf || !leveledOutline.value) return
+  spyRaf = requestAnimationFrame(() => {
+    spyRaf = 0
+    let cur: number | null = null
+    for (const c of article.value?.chapters || []) {
+      const el = document.getElementById(`sent-${c.sentenceIndex}`)
+      if (!el) continue
+      if (el.getBoundingClientRect().top <= 160) cur = c.sentenceIndex
+      else break
+    }
+    if (cur != null && cur !== activeChapter.value) activeChapter.value = cur
+  })
+}
+onMounted(() => document.addEventListener('scroll', onOutlineScroll, true))
+onBeforeUnmount(() => document.removeEventListener('scroll', onOutlineScroll, true))
+
 function closeFloatingMenus() {
   markMenu.value = null
   editMarkMenu.value = null
+  card.value = null
+  previewMark.value = null
+  noteMarkMenu.value = null
+  examMarkTarget = null
   pendingSel.value = null
   pendingSelIsWord.value = false
   pendingSelDef.value = ''
@@ -6621,10 +10548,74 @@ function onKeydown(e: KeyboardEvent) {
 onMounted(async () => {
   await wordStore.loadWords()
   await readerStore.loadArticles()
+  organizeExamsQuietly().catch(e => console.warn('[真题整理] 失败：', e))
+    .then(() => organizeCet()).catch(e => console.warn('[四六级整理] 失败：', e))
   window.addEventListener('keydown', onKeydown)
   // 旧版按章节开的生词词表、换过文件夹的词表，搬到该在的位置
   relocateReadingVocab(wordStore, readerStore).catch(e => console.warn('[生词词表] 整理失败：', e))
+  unifyLegacyAudio().catch(e => console.warn('[音频] 搬迁失败：', e))
 })
+
+/**
+ * 给一篇文章存音频 —— 所有入口（选择音频、拖进来、视频抽音轨、整本批量配音频、对轴时就地选）都走这里。
+ *
+ * 存进项目（后端 resources/media/）并核对过字节数，才往文章上记 audioUrl，返回 'project'。
+ * 后端没响应时先把文件本身放在浏览器里、文章上不记 audioUrl，返回 'browser'；
+ * 界面会写「仅存在本浏览器」，下次进阅读助手 unifyLegacyAudio 会再搬一次。
+ *
+ * 以前拖进来的、整本批量配的两条路只存浏览器，界面却同样写「已关联」，
+ * 看不出哪些真的进了项目 —— 用户删掉原文件之后，换个端口就全读不到了。
+ */
+async function storeArticleAudio(articleId: string, blob: Blob, name: string): Promise<'project' | 'browser'> {
+  const url = await uploadArticleAudio(blob, name)
+  const cur = readerStore.articles.find(a => a.id === articleId)
+  if (url) {
+    if (cur) await readerStore.saveArticle({ ...cur, audioFileName: name, audioUrl: url })
+    await clearArticleAudio(articleId)
+    return 'project'
+  }
+  await saveArticleAudioBlob(articleId, blob, name)
+  if (cur) await readerStore.saveArticle({ ...cur, audioFileName: name, audioUrl: undefined })
+  return 'browser'
+}
+
+/**
+ * 老方式关联的音频一次搬完（见 legacyAudio.ts）。每次进阅读助手跑一遍，没有要搬的就什么都不做。
+ * 关联了文件名、却没有后端地址的文章，就是还没搬的。
+ */
+let legacyAudioRunning = false
+async function unifyLegacyAudio() {
+  if (legacyAudioRunning) return
+  const pending = () => readerStore.articles.filter(a => a.audioFileName && !a.audioUrl && !a.isBook)
+  if (!pending().length) return
+  legacyAudioRunning = true
+  let moved = 0
+  try {
+    const setUrl = async (id: string, url: string): Promise<boolean> => {
+      const cur = readerStore.articles.find(a => a.id === id)
+      if (!cur) return false
+      if (!cur.audioUrl) await readerStore.saveArticle({ ...cur, audioUrl: url })
+      return true
+    }
+    // ① 本端口名下的
+    for (const a of pending()) {
+      const r = await getArticleAudio(a.id, false)
+      if (r.kind !== 'ok') continue
+      const url = await uploadArticleAudio(r.file, a.audioFileName || r.file.name)
+      if (!url) break   // 后端没起来：这次不搬
+      if (await setUrl(a.id, url)) { await clearArticleAudio(a.id); moved++ }
+    }
+    // ② 别的端口名下的
+    const rest = pending()
+    const res = await recoverFromAliasPorts(rest.map(a => ({ id: a.id })), f => setUrl(f.id, f.url))
+    moved += res.found.length
+    const lost = pending().length
+    if (moved) toast(lost ? `找回音频 ${moved} 篇 · 未找到 ${lost} 篇` : `找回音频 ${moved} 篇`, 'ok')
+    if (moved && article.value?.audioUrl && !audioObjectUrl.value) await loadArticleAudio()
+  } finally {
+    legacyAudioRunning = false
+  }
+}
 onBeforeUnmount(() => {
   // 离开阅读助手时把笔记存一次。光靠输入框的 @blur 不保险：
   // 直接点侧栏跳走时，失焦和卸载谁先发生并不确定
@@ -6646,13 +10637,7 @@ async function runMfaAutoAlign() {
       // 还没关联音频，就地让用户选一个，顺手存好
       const picked = await pickArticleAudioFile()
       if (!picked) { mfaAligning.value = false; return }
-      const url = await uploadArticleAudio(picked, picked.name)
-      await readerStore.saveArticle({
-        ...article.value,
-        audioFileName: picked.name,
-        audioUrl: url || undefined
-      })
-      if (!url) await saveArticleAudioBlob(article.value.id, picked, picked.name)
+      await storeArticleAudio(article.value.id, picked, picked.name)
       file = picked
     }
     if (!file) throw new Error('没能读取到关联的音频文件')
@@ -6721,25 +10706,36 @@ watch(articleQuickActionsComputed, actions => setArticleQuickActions(actions), {
  * 所以问它"这篇讲了什么"它完全不知道你在读哪一篇。
  * 只报标题、进度和开头几句 —— 整篇塞进去每轮对话都要重发，太贵。
  */
-watch(
-  () => [article.value?.id, article.value?.title, viewSubMode.value] as const,
-  () => {
+function reportPageContext() {
     const a = article.value
     if (!a) { agentChat.setPageContext(''); return }
 
     const head = a.sentences.slice(0, 6).map(x => x.en).filter(Boolean).join(' ').slice(0, 400)
     const aligned = a.sentences.filter(x => x.audioStart != null).length
+    const ex: any = (a as any).exam
+    const book = (a as any).partOfBook ? readerStore.articles.find(x => x.id === (a as any).partOfBook) : null
+    const qn = ex?.groups?.reduce((k: number, g: any) => k + g.to - g.from + 1, 0) || 0
     const parts = [
-      `用户正在阅读助手里看《${a.title}》，共 ${a.sentences.length} 句`,
+      // id 一起报：同名的有好几篇时，Agent 能直接用 id:xxx 指到这一篇
+      `用户正在阅读助手里看《${a.title}》（id:${a.id}），共 ${a.sentences.length} 句`,
+      book ? `在《${book.title}》这本书里` : '',
+      ex ? `是${ex.type === 'listening' ? '听力' : ex.type === 'writing' ? '写作' : '阅读'}试题，${qn ? `${qn} 道题` : '还没有题目'}${ex.answerKey ? '，有答案' : ''}` : '',
+      (a as any).marks?.length ? `划了 ${(a as any).marks.length} 处线` : '',
       aligned ? `其中 ${aligned} 句已对好音频轴` : '还没有对音频轴',
       viewSubMode.value === 'shadow' ? '当前在跟读界面' : '',
-      head ? `开头是：${head}` : ''
+      head ? `开头是：${head}` : '',
+      recallReport.value
     ].filter(Boolean)
 
     agentChat.setPageContext(parts.join('；'))
-  },
+}
+watch(
+  () => [article.value?.id, article.value?.title, viewSubMode.value, article.value?.exam?.groups?.length, article.value?.sentences?.length, recallReport.value] as const,
+  reportPageContext,
   { immediate: true }
 )
+// keep-alive：从别的页面回来时重新报一次（学习页离开时会把上下文清空）
+onActivated(reportPageContext)
 
 /**
  * 练之前：先要一份这篇里的难词。
@@ -6796,7 +10792,7 @@ watch(() => article.value?.id, () => {
    * 时的情况；它现在在文件末尾，readNotePage 和它依赖的 isBookMode / bookNoteKey
    * 都早就初始化好了。
    */
-  chapterPage.value = isBookMode.value && bookPage.value >= 0 ? bookPage.value : 0
+  chapterPage.value = isBookMode.value && noteBookPage.value >= 0 ? noteBookPage.value : 0
   notesDraft.value = ensureNotesHtml(readNotePage(chapterPage.value))
   syncNotesEditorFromDraft()
   readingArticleTitle.value = a?.title || null
@@ -6840,8 +10836,38 @@ watch(
   { immediate: true }
 )
 
+/**
+ * 11-07 起按标题拆的书整本一份笔记：各章划的词都并进了第 0 页（每条带 data-art）。
+ * 现在一章一份：按 data-art 拆回各章；没写 data-art 的词条和自己写的文字留在第一章。拆过记 notesPerChapter，只拆一次。
+ */
+async function splitWholeBookNotes() {
+  const b = currentBook.value
+  if (!outlineNotes.value || !b || b.notesPerChapter) return
+  const ids = b.chapterIds || []
+  const first = ensureNotesHtml(b.chapterNotes?.[0] || '')
+  const entries = getVocabEntries(first)
+  const own = (e: { entryHtml: string }) => { const id = /data-art="([^"]*)"/.exec(e.entryHtml)?.[1]; const k = id ? ids.indexOf(id) : -1; return k < 0 ? 0 : k }
+  const moved = entries.filter(e => own(e) > 0)
+  const pages = ids.map((_, k) => (k === 0 ? '' : ensureNotesHtml(b.chapterNotes?.[k] || '')))
+  if (moved.length) {
+    pages[0] = setVocabEntries(first, entries.filter(e => own(e) === 0))
+    for (let k = 1; k < ids.length; k++) {
+      const mine = moved.filter(e => own(e) === k)
+      if (mine.length) pages[k] = setVocabEntries(pages[k], [...getVocabEntries(pages[k]), ...mine])
+    }
+  } else pages[0] = first
+  await readerStore.saveArticle({ ...b, chapterNotes: pages, notesPerChapter: true })
+  if (article.value && bookPage.value >= 0) {
+    chapterPage.value = bookPage.value
+    notesDraft.value = ensureNotesHtml(readNotePage(bookPage.value))
+    syncNotesEditorFromDraft()
+  }
+}
+let notesSplit: Promise<void> = Promise.resolve()
+watch(() => (outlineNotes.value ? currentBook.value?.id : ''), id => { if (id) notesSplit = splitWholeBookNotes().catch(e => console.warn('[笔记] 拆分失败：', e)) }, { immediate: true })
+
 watch(
-  () => [article.value?.id, isBookMode.value, bookPage.value] as const,
+  () => [article.value?.id, isBookMode.value, noteBookPage.value] as const,
   () => {
     /**
      * 从「学习笔记」页点进来时，直接翻到那一章的笔记。
@@ -6860,8 +10886,8 @@ watch(
       }
     }
 
-    if (!isBookMode.value || bookPage.value < 0) return
-    if (chapterPage.value === bookPage.value) {
+    if (!isBookMode.value || noteBookPage.value < 0) return
+    if (chapterPage.value === noteBookPage.value) {
       /**
        * 页号已经对上了也要读一次。
        *
@@ -6875,11 +10901,19 @@ watch(
     }
     // 切到别的章之前，先把当前这页的草稿存住，不然翻一下就没了
     stashNotePage()
-    chapterPage.value = bookPage.value
-    notesDraft.value = ensureNotesHtml(readNotePage(bookPage.value))
+    chapterPage.value = noteBookPage.value
+    notesDraft.value = ensureNotesHtml(readNotePage(noteBookPage.value))
     syncNotesEditorFromDraft()
   }
 )
+/**
+ * 打开一章：把收藏过的词在这一章划上、记进笔记（syncCollectedMarks）。
+ * 放在文件末尾：要等上面读笔记的几个 watch 先把这一章的笔记读进 notesDraft。
+ */
+watch(() => article.value?.id, id => { if (id) syncCollectedMarks() }, { immediate: true })
+// 启动时词库可能比文章晚读完：收藏词从无到有时再补一次
+watch(() => collectedMap.value.size > 0, has => { if (has) syncCollectedMarks() })
+
 </script>
 
 <style lang="scss" scoped>
@@ -7036,23 +11070,8 @@ watch(
 .a-rename { border: none; background: none; color: #bbb; cursor: pointer; line-height: 0; padding: 2px; &:hover { color: #555; } }
 .a-bookmark { border: none; background: none; color: #ddd; cursor: pointer; line-height: 0; padding: 2px; flex-shrink: 0; &:hover { color: #c9a35a; } &.on { color: #d9a441; } }
 .a-completed { border: none; background: none; color: #ddd; cursor: pointer; line-height: 0; padding: 2px; flex-shrink: 0; &:hover { color: #6a9c5a; } &.on { color: #5a9d4a; } }
-.article-row.cleaning::after {
-  content: '';
-  position: absolute; left: 0; bottom: 0; height: 2px;
-  width: var(--clean-pct, 30%);
-  background: var(--c-accent);
-  transition: width .3s ease;
-}
-.article-row.cleaning { position: relative; }
-/* 对轴进度条：跟整理那条区分开，用蓝色 */
-.article-row.aligning { position: relative; }
-.article-row.aligning::after {
-  content: '';
-  position: absolute; left: 0; bottom: 0; height: 2px;
-  width: var(--clean-pct, 3%);
-  background: #4a7fa8;
-  transition: width .3s ease;
-}
+/* 正在整理 / 对轴的那一行：句数的位置换成一个小转圈加百分比，行高、列宽都不变 */
+.a-task { display: inline-flex; align-items: center; justify-content: flex-end; gap: var(--space-2xs); color: var(--c-accent); font-variant-numeric: tabular-nums; }
 .article-row.completed { background: #f4faf1; &:hover { background: #eef7e9; } }
 .a-rename-confirm, .a-rename-cancel {
   border: none; background: none; cursor: pointer; font-size: 13px; padding: 2px 6px; border-radius: 4px;
@@ -7067,7 +11086,6 @@ watch(
 .a-meta { color: #999; font-size: 12.5px; flex-shrink: 0; }
 /* 按钮不许被压缩：没有 flex-shrink:0 时它们会被标题挤扁然后掉到第二行，
    这就是「合成书之后删除跑到下一行」的原因。 */
-.align-msg { color: #4a7fa8; }
 .a-del, .a-export, .a-cleanup, .a-rename, .a-meta {
   flex-shrink: 0;
   white-space: nowrap;
@@ -7119,6 +11137,27 @@ watch(
 .batch-msg { color: #4a7d3a; font-size: 13px; margin-bottom: 10px; }
 .err-text { color: #b05a4a; font-size: 13px; margin-bottom: 8px; }
 
+/* 作文没有范文时工具条里什么都没有：不留空行 */
+.confirm-detail { margin: 0; color: var(--c-text-2); font-size: var(--text-sm); }
+.dark-btn.danger-btn { background: var(--c-danger); border-color: var(--c-danger); color: var(--c-text-on-accent); }
+/* 听力原文里每句的播放钮、正在放的那句 */
+.row-play {
+  float: left; display: inline-flex; align-items: center; justify-content: center;
+  width: 1.6em; height: 1.6em; margin: 0.1em var(--space-xs) 0 0; padding: 0;
+  border: 1px solid var(--c-line); border-radius: var(--radius-full);
+  background: var(--c-surface); color: var(--c-text-2); cursor: pointer;
+  opacity: .55; transition: opacity var(--dur-fast), color var(--dur-fast), border-color var(--dur-fast);
+}
+.sentence-row:hover .row-play, .split-row:hover .row-play, .row-play.on { opacity: 1; }
+.row-play:hover, .row-play.on { color: var(--c-accent); border-color: var(--c-accent); }
+/* 有播放钮的行左边留出位置：钮和正在放的那句的竖线、出处句的绿线都不压在一起 */
+.exam-wrap .sentence-row.row-playable, .exam-wrap .split-row.row-playable { padding-left: var(--space-sm); padding-right: var(--space-xs); }
+.exam-wrap .sentence-row.row-playable.ev-sent, .exam-wrap .split-row.row-playable.ev-sent { margin-left: 0; }
+.sentence-row.row-playing, .split-row.row-playing {
+  background: var(--c-accent-soft); border-radius: var(--radius-sm);
+  box-shadow: inset 3px 0 0 var(--c-accent);
+}
+.toolbar:empty { display: none; }
 .toolbar {
   display: flex;
   align-items: center;
@@ -7137,38 +11176,146 @@ watch(
 }
 
 /* 章节列表宽度取自它的 3xl:w-80 = 20rem */
-.book-side {
-  position: fixed;
-  left: calc(var(--lb-nav-w, 178px) + 14px);
-  top: 56px;
-  bottom: 14px;
-  max-width: calc(100vw - var(--lb-nav-w, 178px) - 3rem);
+/* 书的目录：住在导航栏里（Teleport 到 #nav-toc-slot），占满那一栏剩下的高度 */
+.book-side, .chapter-toc {
+  flex: 1; min-height: 0;
   display: flex; flex-direction: column;
-  background: var(--c-surface);
-  border: 1px solid var(--c-line);
-  border-radius: 12px;
-  box-shadow: 0 6px 24px rgba(0, 0, 0, .07);
-  overflow: hidden;
-  z-index: 40;
 }
-.book-side.folded { width: auto !important; bottom: auto; }
-.bs-resizer {
-  position: absolute; right: -3px; top: 0; bottom: 0; width: 8px;
-  cursor: col-resize; z-index: 3;
-  &:hover { background: color-mix(in srgb, var(--c-accent) 25%, transparent); }
-}
-.bs-head {
-  display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
-  padding: 0.7rem 0.8rem; border-bottom: 1px solid var(--c-line);
+.bs-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+/* 回到索引：一行，左边箭头，后面是书名 */
+.bs-back {
+  display: flex; align-items: center; gap: var(--space-2xs);
+  width: 100%; min-height: var(--hit); margin-bottom: var(--space-xs); padding: 0 var(--space-xs) 0 0;
+  border: none; border-radius: var(--radius-md); background: none;
+  font: inherit; color: var(--c-text); text-align: left; cursor: pointer;
+  transition: background var(--dur-base);
+  i { flex-shrink: 0; font-size: var(--icon); color: var(--c-text-3); }
+  &:hover { background: var(--c-hover); }
 }
 .bs-title {
-  font-size: 0.95rem; font-weight: 600; color: var(--c-text);
+  flex: 1; min-width: 0;
+  font-size: var(--text-sm); font-weight: 700;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.bs-fold { flex-shrink: 0; }
 /* 搜索框对应它的 .search，列表 gap 1rem 那一档 */
-.bs-search { padding: 0.6rem 0.7rem 0; }
-.bs-list { flex: 1; overflow-y: auto; padding: 0.5rem; display: flex; flex-direction: column; gap: 0.25rem; }
+.bs-search { padding: 0; }
+.bs-list { flex: 1; overflow-y: auto; padding: var(--space-xs) 0; display: flex; flex-direction: column; gap: var(--space-2xs); }
+/* 一级：套题 */
+.bs-set {
+  width: 100%; display: flex; align-items: center; gap: var(--space-xs);
+  height: var(--hit); padding: 0 var(--space-xs);
+  border: none; border-radius: var(--radius-md); background: none;
+  font: inherit; font-size: var(--text-sm); font-weight: 600; color: var(--c-text-2);
+  text-align: left; cursor: pointer;
+  transition: background var(--dur-base), color var(--dur-base);
+  i { flex-shrink: 0; font-size: var(--icon); color: var(--c-text-3); transition: transform var(--dur-slow) var(--ease-std); }
+  &.open i { transform: rotate(90deg); }
+  &:hover { background: var(--c-hover); color: var(--c-text); }
+  &.on { color: var(--c-text); }
+}
+/* 听力题目页的录音条：吸顶，翻题目时一直在 */
+.exam-audio {
+  position: sticky; top: 0; z-index: 5;
+  display: flex; align-items: center; gap: var(--space-sm);
+  margin: 0 0 var(--space-md); padding: 8px 14px 8px 8px;
+  border: 1px solid var(--c-line); border-radius: 28px;
+  background: color-mix(in srgb, var(--c-surface) 92%, transparent);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, .06);
+}
+.ea-play {
+  flex: none; width: 40px; height: 40px; padding: 0; border: none; border-radius: 50%;
+  background: var(--c-accent); color: #fff; font-size: 22px; cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+}
+.ea-play i { display: block; line-height: 1; }
+.ea-play:focus, .sb-play button:focus { outline: none; }
+.ea-play:focus-visible, .sb-play button:focus-visible { box-shadow: 0 0 0 2px var(--c-surface), 0 0 0 4px var(--c-accent); }
+.ea-btn { flex: none; border: none; background: none; color: var(--c-text-2); font-size: 18px; cursor: pointer; display: flex; padding: 4px; border-radius: 50%; }
+.ea-btn:hover { color: var(--c-text); background: var(--c-surface-2); }
+.ea-time { flex: none; font-size: 12px; color: var(--c-text-2); font-variant-numeric: tabular-nums; min-width: 38px; text-align: center; }
+.ea-track {
+  flex: 1; min-width: 60px; height: 4px; margin: 0; cursor: pointer;
+  -webkit-appearance: none; appearance: none; border-radius: 2px;
+  background: linear-gradient(to right, var(--c-accent) var(--p), var(--c-line) var(--p));
+}
+.ea-track::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; border-radius: 50%; background: var(--c-accent); border: 2px solid var(--c-surface); box-shadow: 0 0 0 1px var(--c-accent); }
+.ea-rate { flex: none; border: 1px solid var(--c-line); border-radius: 12px; background: var(--c-surface); color: var(--c-text-2); font-size: 12px; padding: 2px 6px; }
+.ea-none-icon { color: var(--c-text-3); font-size: 18px; margin-left: 8px; }
+.ea-none { flex: 1; color: var(--c-text-2); font-size: 13px; }
+
+/*
+ * 按标题分层的书：上级标题、章、章里的小标题是同一棵树（照腾讯文档的大纲）。
+ * 每一层一个样子：同样的行高、字号、左边一列箭头（没有下级就空着），每深一层缩进一格；
+ * 正在看的那一章、那一节用主题色。不显示序号和句数。
+ */
+.bs-set.bs-path,
+.bs-item.tree,
+.bs-outline.tree .ol-row {
+  min-height: 32px; height: auto; gap: var(--space-2xs);
+  padding: 0 var(--space-xs) 0 calc(var(--space-2xs) + var(--tree-d, 0) * var(--space-sm) * 1.5);
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm); font-weight: 500; color: var(--c-text-2);
+}
+.bs-set.bs-path { --tree-d: var(--pd, 0); }
+.bs-set.bs-path > i { width: 18px; }
+.bs-set.bs-path.on { color: var(--c-text); font-weight: 600; }
+.bs-item.tree { --tree-d: var(--pd, 0); margin-left: 0; background: none; }
+.bs-item.tree:hover { background: var(--c-hover); }
+.bs-item.tree.on { background: none; color: var(--c-accent); font-weight: 600; }
+.bs-outline.tree { margin: 0; padding: 0; border: none; gap: var(--space-2xs); }
+.bs-outline.tree .ol-row { --tree-d: var(--ol, 0); }
+.bs-outline.tree .ol-row.on { background: var(--c-accent-soft); }
+.bs-item.in-path:not(.tree) { margin-left: calc(var(--pd, 0) * var(--space-md)); }
+/* 非分层的书：当前章的大纲挂在它下面，左边一条细线 */
+.bs-outline {
+  display: flex; flex-direction: column; gap: 1px;
+  margin: 2px 0 6px var(--space-sm);
+  padding-left: var(--space-2xs);
+  border-left: 1px solid var(--c-line-soft);
+}
+.ol-row {
+  display: flex; align-items: center; gap: var(--space-2xs);
+  min-height: 28px; padding: 0 var(--space-xs) 0 calc(var(--ol, 0) * 14px);
+  border-radius: var(--radius-md); cursor: pointer;
+  font-size: var(--text-xs); color: var(--c-text-2);
+  transition: background var(--dur-base), color var(--dur-base);
+  &:hover { background: var(--c-hover); color: var(--c-text); }
+  &.on { color: var(--c-accent); font-weight: 600; }
+}
+.ol-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 折叠箭头：一列固定宽，没有下级时留空位，同层的文字对齐 */
+.ol-fold {
+  flex-shrink: 0; width: 18px; height: 18px; padding: 0;
+  display: flex; align-items: center; justify-content: center;
+  border: none; background: none; color: var(--c-text-3); cursor: pointer;
+  i { font-size: var(--icon, 16px); transition: transform var(--dur-slow) var(--ease-std); }
+  &.open i { transform: rotate(90deg); }
+  &.blank { visibility: hidden; cursor: default; }
+}
+.chapter-toc .toc-row { padding-left: calc(0.75rem + var(--ol, 0) * 14px); }
+.chapter-toc .toc-row.ol-deep { font-size: 0.88rem; }
+
+/* 合集书：册在最外层，套题缩进一格 */
+.bs-vol { font-size: var(--text-md, 14px); color: var(--c-text); }
+.bs-set.in-vol { padding-left: calc(var(--space-xs) + var(--space-md)); font-weight: 500; }
+.bs-slot.in-set .bs-item.in-vol-item { margin-left: calc(var(--space-sm) + var(--space-md)); }
+/* 二级：这一套的模块，缩进一格，左边一条细线串起来 */
+.bs-slot.in-set .bs-item,
+.bs-slot.in-set .bs-rename {
+  margin-left: var(--space-sm);
+  border-left: 1px solid var(--c-line-soft);
+  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+}
+.bs-slot.in-set .bs-item.on { border-left-color: var(--c-accent); }
+.bs-slot.in-set .bs-no { width: var(--icon); font-size: var(--icon-sm); }
+/* 三级：听力 / 阅读 / 写作 / 口语，比套题再缩进一格；它下面的章再缩一格 */
+.bs-set.bs-kind { padding-left: calc(var(--space-xs) + var(--space-md)); font-weight: 500; }
+.bs-set.bs-kind.in-vol { padding-left: calc(var(--space-xs) + var(--space-md) * 2); }
+.bs-set.bs-kind .bs-kind-icon { transform: none; color: var(--c-text-3); }
+.bs-set.bs-kind.on .bs-kind-icon { color: var(--c-accent); }
+.bs-slot.in-set .bs-item { margin-left: calc(var(--space-sm) + var(--space-md)); }
+.bs-slot.in-set .bs-item.in-vol-item { margin-left: calc(var(--space-sm) + var(--space-md) * 2); }
 /* 每条外面套一层，用来放上下两个 + */
 .bs-slot { position: relative; }
 .bs-join {
@@ -7253,49 +11400,71 @@ watch(
 .bs-item:hover .bs-ops .ui-star { opacity: 1; }
 
 .bs-item {
-  display: flex; align-items: center; gap: 0.6rem;
-  padding: 0.4rem 0.4rem 0.4rem 0.7rem; border-radius: var(--radius-md);
+  display: flex; align-items: center; gap: var(--space-xs);
+  min-height: var(--hit); padding: 0 var(--space-2xs) 0 var(--space-sm); border-radius: var(--radius-md);
   cursor: pointer; text-align: left; user-select: none;
-  font-size: 0.95rem; color: var(--c-text-2);
-  &:hover { background: var(--c-surface-2); color: var(--c-text); }
-  &.on { background: var(--c-surface-2); color: var(--c-accent); font-weight: 600; }
+  font-size: var(--text-sm); color: var(--c-text-2);
+  transition: background var(--dur-base), color var(--dur-base);
+  &:hover { background: var(--c-hover); color: var(--c-text); }
+  &.on { background: var(--c-accent-soft); color: var(--c-accent); font-weight: 600; }
 }
-.bs-no { flex-shrink: 0; width: 1.6rem; color: var(--c-text-2); font-size: 0.85rem; }
+.bs-no { flex-shrink: 0; width: 1.6rem; color: var(--c-text-3); font-size: var(--text-xs); }
+.bs-item.on .bs-no { color: inherit; }
 .bs-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bs-cnt { flex-shrink: 0; color: var(--c-text-2); font-size: 0.8rem; }
+.bs-cnt { flex-shrink: 0; color: var(--c-text-3); font-size: var(--text-2xs); }
 
-/* 推杆开关 */
-.lang-toggle {
-  display: inline-flex; align-items: center; gap: 7px;
-  border: none; background: none; cursor: pointer;
-  padding: 4px 6px; font-size: 13px; font-family: inherit;
+/* 套题 / 模块切换：左边换套题，右边这一套的模块排成一行 */
+/* 在顶栏里：一行，放不下的模块横向滚动 */
+.set-nav {
+  display: flex; align-items: center; gap: var(--space-xs);
+  min-width: 0; height: 100%;
 }
-.lt-side {
-  color: var(--c-text); transition: opacity .18s ease, color .18s ease;
-  &.dim { opacity: .35; }
+.set-view { flex: 0 0 auto; padding: 3px; margin-left: var(--space-xs); }
+.set-view .seg-btn { padding: 2px var(--space-sm); font-size: var(--text-xs); }
+.set-sel {
+  height: var(--hit); padding: 0 var(--space-sm);
+  border: none; border-radius: var(--radius-full);
+  background: var(--c-surface-2); color: var(--c-text);
+  font: inherit; font-size: var(--text-sm); font-weight: 600; cursor: pointer;
 }
-.lt-track {
-  width: 40px; height: 18px; border-radius: 999px;
-  background: var(--c-line);
-  position: relative;
+.set-mods {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--space-sm);
+  margin-left: var(--space-sm); overflow-x: auto; scrollbar-width: none;
+  &::-webkit-scrollbar { display: none; }
 }
-.lt-knob {
-  position: absolute; top: 2px; left: 13px;
-  width: 14px; height: 14px; border-radius: 50%;
-  background: var(--c-accent);
-  box-shadow: 0 1px 2px rgba(0,0,0,.2);
-  transition: left .18s ease;
+.set-kind {
+  flex: 0 0 auto; display: inline-flex; align-items: center; gap: var(--space-2xs);
+  padding: var(--space-2xs); border-radius: var(--radius-full); background: var(--c-surface-2);
 }
-/* 拨到一侧时旋钮跟着走 */
-.lang-toggle.pos-left .lt-knob { left: 2px; }
-.lang-toggle.pos-right .lt-knob { left: 24px; }
-
+.set-kind-name {
+  display: inline-flex; align-items: center; gap: var(--space-2xs);
+  padding: 0 var(--space-2xs) 0 var(--space-xs);
+  font-size: var(--text-xs); color: var(--c-text-2); white-space: nowrap;
+}
+.set-mod {
+  min-width: 26px; height: 26px; padding: 0 var(--space-xs);
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2xs);
+  border: none; border-radius: var(--radius-full); background: none;
+  font: inherit; font-size: var(--text-xs); color: var(--c-text-2); white-space: nowrap; cursor: pointer;
+  transition: background var(--dur-base), color var(--dur-base), transform var(--dur-fast);
+  &:hover { background: var(--c-hover); color: var(--c-text); }
+  &:active { transform: scale(.92); }
+  &.on { background: var(--c-accent); color: var(--c-text-on-accent); font-weight: 600; }
+  &.named { padding: 0 var(--space-sm) 0 var(--space-xs); }
+}
+/* 范文切换 */
+.essay-tabs {
+  display: flex; align-items: center; gap: var(--space-xs);
+  margin-bottom: var(--space-sm); overflow-x: auto; scrollbar-width: none;
+  &::-webkit-scrollbar { display: none; }
+}
+.essay-tab { flex: 0 0 auto; display: inline-flex; align-items: center; }
+.essay-del { color: var(--c-danger); }
 .book-nav {
-  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-  padding: 8px 0 12px; border-bottom: 1px solid var(--c-line); margin-bottom: 12px;
+  display: flex; align-items: center; gap: var(--space-xs); min-width: 0;
 }
 .book-sel {
-  flex: 1; min-width: 180px; max-width: 420px;
+  flex: 1; min-width: 120px; max-width: 420px;
   padding: 6px 10px; border: 1px solid var(--c-line); border-radius: 8px;
   background: var(--c-surface); color: var(--c-text); font-size: 13.5px;
 }
@@ -7342,9 +11511,60 @@ watch(
 .en-placeholder, .zh-placeholder { margin: 0; }
 .content.layout-bilingual .block.en { margin-bottom: 18px; }
 .sentence-row { margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px dashed var(--c-line); }
+/* 关掉英文后什么都不剩的行（没有译文、不能默写）：整行藏起来，不留一排空分隔线 */
+.sentence-row.row-empty { display: none; }
 /* 行距放开：标记高亮带内边距后，1.6 的行距会让上下行的高亮块贴在一起 */
 .sentence-row .en { margin-bottom: 6px; line-height: 1.9; }
 .sentence-row.jump-flash { animation: jumpFlash 1.6s ease; }
+
+/* 章内小标题、小标签（带标题层级的 Word 导进来的）：三种版式都显示，大纲点了跳到这里 */
+.sec-row { scroll-margin-top: 80px; }
+.sentence-row.sec-row, .split-row.sec-row { display: block; border-bottom: none; padding-bottom: 0; }
+.sentence-row.sec-row { margin-bottom: 8px; }
+.sec-row.sec-h1, .sec-row.sec-h2, .sec-row.sec-h3 { margin-top: 26px; }
+.sec-row:first-child { margin-top: 0; }
+.sec-title { line-height: 1.6; color: var(--c-text); }
+/* 小标题旁边的小按钮（范文的限时默写） */
+.sec-act {
+  display: inline-flex; align-items: center; justify-content: center; vertical-align: -3px;
+  width: 26px; height: 26px; margin-left: var(--space-xs); padding: 0;
+  border: none; border-radius: var(--radius-full); background: none;
+  color: var(--c-text-3); cursor: pointer; font-size: 16px; font-weight: 400;
+  transition: background var(--dur-base), color var(--dur-base);
+}
+.sec-act:hover { background: var(--c-hover); color: var(--c-accent); }
+/* 答案收起：箭头挂在小标题左边，标题文字和正文仍然对齐；窄屏放回行内 */
+.sec-fold { min-width: 26px; height: 26px; vertical-align: -5px; margin-right: var(--space-2xs); }
+@media (min-width: 900px) { .sec-fold { margin-left: calc(-26px - var(--space-2xs)); } }
+.content .sentence-row.row-folded, .content .split-row.row-folded, .content .para-pair.row-folded { display: none; }
+/* 英文题目下面的中文：跟着中英拨杆，不加粗 */
+.sec-title .sec-zh { margin: 2px 0 0; font-size: var(--text-sm); font-weight: 400; color: var(--c-text-2); line-height: 1.7; }
+.sec-h1 .sec-title { font-size: 17px; font-weight: 700; }
+.sec-h2 .sec-title { font-size: 15.5px; font-weight: 650; }
+.sec-h3 .sec-title { font-size: 15px; font-weight: 600; color: var(--c-text-2); }
+.sec-row.sec-label { margin-top: 12px; margin-bottom: 4px; }
+.sec-label .sec-title { font-size: 12.5px; font-weight: 600; color: var(--c-text-3); letter-spacing: .02em; }
+.para-pair.sec-row { margin-bottom: .6em; }
+.sentence-row.zh-note, .split-row.zh-note { margin-bottom: 0; padding: 2px 0; border-bottom: none; }
+.split-row.zh-note { display: block; }
+.zh-note .zh { margin: 0; line-height: 1.8; }
+.zh-note + .sentence-row:not(.zh-note):not(.sec-row) { margin-top: var(--space-sm); }
+.zh-note + .split-row:not(.zh-note):not(.sec-row) { margin-top: var(--space-xs); }
+.para-pair.sec-row.jump-flash { animation: jumpFlash 1.6s ease; }
+
+/* 默写统计 */
+.recall-bar {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px;
+  margin: 0 0 var(--space-sm); padding: 0;
+  font-size: var(--text-sm); color: var(--c-text-2);
+  i { font-size: 15px; vertical-align: -2px; margin-right: 2px; }
+}
+.rb-cnt { font-variant-numeric: tabular-nums; }
+.rb-ok i { color: var(--c-success); }
+.rb-close i { color: var(--c-warn); }
+.rb-wrong i { color: var(--c-danger); }
+.recall-bar .ghost-btn:first-of-type { margin-left: auto; }
+.rb-cnt i { color: var(--c-text-3); }
 @keyframes jumpFlash {
   0% { background: #fdf0d5; }
   100% { background: transparent; }
@@ -7442,30 +11662,72 @@ watch(
 .shadow-controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 13.5px; }
 /* .shadow-score / .shadow-heard 是给分数和识别文本用的，两样都没了，样式一起删 */
 
+/**
+ * 划线卡（新划、改已有的、笔记里划都是这一张）：淡毛玻璃、无描边。
+ * 荧光一行、画线一行，左边一个字的行名、中间六格、右边 ×（只去掉这一层）；下面线型三选一；最下面操作。
+ * ~~深色底、三排白框格子、一个开关管荧光和线~~（2026-12-06 用户：挤、不好看，涂了荧光就画不了线）。
+ */
 .mark-menu {
   position: fixed;
-  z-index: 300;
-  background: var(--c-accent);
-  border-radius: 10px;
-  padding: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
-  .mm-row { display: flex; align-items: center; gap: 6px; }
-  .color-dot {
-    width: 20px; height: 20px; border-radius: 50%; cursor: pointer; display: inline-block; flex-shrink: 0;
-    border: 2px solid rgba(255, 255, 255, 0.15);
-    &:hover { transform: scale(1.15); border-color: #fff; }
-    transition: transform 0.1s;
+  z-index: var(--z-overlay);
+  width: 300px;
+  box-sizing: border-box;
+  padding: var(--space-sm) var(--space-sm) var(--space-xs);
+  display: grid;
+  gap: var(--space-xs);
+  background: color-mix(in srgb, var(--c-surface) 84%, transparent);
+  backdrop-filter: blur(16px) saturate(1.4);
+  -webkit-backdrop-filter: blur(16px) saturate(1.4);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--c-shadow);
+  animation: mc-in var(--dur-enter) var(--ease-enter);
+  button { font: inherit; color: inherit; border: none; background: none; cursor: pointer; }
+  .mc-lane {
+    display: grid; grid-template-columns: 3em minmax(0, 1fr) var(--hit); align-items: center; column-gap: var(--space-xs);
+    > b { font-size: var(--text-xs); font-weight: 500; color: var(--c-text-2); }
+    &.off > b, &.off .mc-sw { opacity: .35; pointer-events: none; }
   }
-  button {
-    border: none; background: none; color: #fff; font-size: 12.5px; padding: 6px 12px; border-radius: 5px; cursor: pointer; white-space: nowrap;
-    &:hover:not(:disabled) { background: rgba(255, 255, 255, 0.15); }
-    &:disabled { opacity: 0.4; cursor: not-allowed; }
+  .mc-sws { display: flex; justify-content: space-between; }
+  .mc-sw {
+    width: var(--hit); height: var(--hit); padding: 0; border-radius: var(--radius-md); display: grid; place-items: center;
+    &:hover { background: var(--c-hover); }
+    > i, > span { transition: transform var(--dur-base) var(--ease-enter); }
+    &:hover > i, &:hover > span { transform: scale(1.15); }
   }
-  .mm-danger { color: #e0a396; &:hover { background: rgba(224, 100, 80, 0.2); } }
+  .mc-fill > i { display: block; width: 18px; height: 18px; border-radius: 50%; }
+  .mc-fill.on > i { box-shadow: 0 0 0 2px var(--c-surface), 0 0 0 3.5px var(--c-accent); }
+  .mc-pen.on { background: var(--c-accent-soft); }
+  .mc-clr {
+    width: var(--hit); height: var(--hit); border-radius: var(--radius-md); color: var(--c-text-3); font-size: var(--icon);
+    display: grid; place-items: center; visibility: hidden;
+    &.vis { visibility: visible; }
+    &:hover { background: var(--c-danger-soft); color: var(--c-danger); }
+  }
+  .mc-styles {
+    display: flex; gap: 2px; padding: 2px; border-radius: var(--radius-lg); background: var(--c-surface-2);
+    margin: 0 calc(var(--hit) + var(--space-xs)) 0 calc(3em + var(--space-xs));
+    &.off { opacity: .35; pointer-events: none; }
+    button {
+      flex: 1; height: 28px; border-radius: var(--radius-md); font-size: var(--text-xs); color: var(--c-text-2);
+      display: flex; align-items: center; justify-content: center; gap: 4px; white-space: nowrap;
+      &:hover { color: var(--c-text); }
+      &.on { background: var(--c-surface); color: var(--c-text); box-shadow: var(--c-shadow-sm); }
+    }
+  }
+  .mc-acts {
+    display: flex; flex-wrap: wrap; border-top: 1px solid var(--c-line-soft); padding-top: var(--space-2xs); margin-top: var(--space-2xs);
+    button {
+      flex: 1 0 auto; height: 30px; padding: 0 var(--space-xs); border-radius: var(--radius-md); font-size: var(--text-xs); color: var(--c-text-2);
+      display: flex; align-items: center; justify-content: center; gap: 4px; white-space: nowrap;
+      i { font-size: var(--icon-sm); }
+      &:hover:not(:disabled) { background: var(--c-hover); color: var(--c-text); }
+      &:disabled { opacity: .4; cursor: not-allowed; }
+      &.danger:hover { background: var(--c-danger-soft); color: var(--c-danger); }
+    }
+  }
 }
+@keyframes mc-in { from { opacity: 0; transform: translateY(4px) scale(.97); } }
+@media (max-width: 400px) { .mark-menu { width: calc(100vw - 16px); } }
 .zh-clickable { cursor: pointer; &:hover { background: rgba(0,0,0,0.02); border-radius: 4px; } }
 .menu-mask { position: fixed; inset: 0; z-index: 299; }
 
@@ -7548,22 +11810,47 @@ watch(
   width: 100%; flex: 1; min-height: 160px; padding: 0; font-size: 13.5px; line-height: 1.7; outline: none; box-sizing: border-box; overflow-y: auto;
   &:empty::before { content: attr(data-placeholder); color: #999; pointer-events: none; }
 }
-.vocab-target-row { margin-top: 8px; flex-shrink: 0; }
-.vocab-target-toggle {
-  border: none; background: none; cursor: pointer; color: #888; font-size: 12px; padding: 0;
-  strong { color: #555; font-weight: 600; }
-  &:hover { color: #555; }
+/* 生词收进：平时一行字，点开往上弹出淡毛玻璃列表 */
+.vocab-target { position: relative; flex-shrink: 0; margin-top: var(--space-xs); }
+.vt-btn {
+  display: inline-flex; align-items: center; gap: var(--space-2xs); max-width: 100%;
+  padding: var(--space-2xs) var(--space-xs); border: none; border-radius: var(--radius-md);
+  background: none; color: var(--c-text-3); font: inherit; font-size: var(--text-xs); cursor: pointer;
+  transition: background var(--dur-base), color var(--dur-base);
+  &:hover, &.open { background: var(--c-hover); color: var(--c-text-2); }
+  i { flex-shrink: 0; font-size: var(--icon-sm, 14px); }
 }
-.vocab-target-picker { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
-.s-select {
-  border: 1px solid var(--c-line); border-radius: 7px; padding: 6px 10px; font-size: 12.5px; outline: none; background: #fff;
-  &:focus { border-color: #999; }
+.vt-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vt-caret { transition: transform var(--dur-slow) var(--ease-std); }
+.vt-btn:not(.open) .vt-caret { transform: rotate(180deg); }
+.vt-mask { position: fixed; inset: 0; z-index: var(--z-dropdown, 100); }
+.vt-menu {
+  position: absolute; left: 0; bottom: calc(100% + var(--space-2xs)); z-index: calc(var(--z-dropdown, 100) + 1);
+  width: 240px; max-width: 100%; box-sizing: border-box;
+  display: flex; flex-direction: column;
+  padding: var(--space-2xs); border-radius: var(--radius-lg, 10px);
+  background: color-mix(in srgb, var(--c-surface) 88%, transparent);
+  backdrop-filter: blur(16px) saturate(1.2); -webkit-backdrop-filter: blur(16px) saturate(1.2);
+  box-shadow: var(--c-shadow);
 }
-.s-input {
-  border: 1px solid var(--c-line); border-radius: 7px; padding: 6px 10px; font-size: 12.5px; outline: none;
-  &:focus { border-color: #999; }
+.vt-list { max-height: 260px; overflow-y: auto; display: flex; flex-direction: column; gap: 1px; }
+.vt-opt {
+  display: flex; align-items: center; gap: var(--space-xs);
+  min-height: 30px; padding: 0 var(--space-xs); border: none; border-radius: var(--radius-md);
+  background: none; color: var(--c-text-2); font: inherit; font-size: var(--text-sm); text-align: left; cursor: pointer;
+  &:hover { background: var(--c-hover); color: var(--c-text); }
+  &.on { color: var(--c-accent); font-weight: 600; }
+  i { flex-shrink: 0; }
 }
-
+.vt-opt-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vt-foot { display: flex; justify-content: flex-end; padding-top: var(--space-2xs); }
+.vt-input {
+  flex: 1; min-width: 0; padding: var(--space-2xs) var(--space-xs);
+  border: none; border-bottom: 1px solid var(--c-accent); background: none;
+  color: var(--c-text); font: inherit; font-size: var(--text-sm); outline: none;
+}
+.vt-pop-enter-active, .vt-pop-leave-active { transition: opacity var(--dur-base), transform var(--dur-base) var(--ease-std); }
+.vt-pop-enter-from, .vt-pop-leave-to { opacity: 0; transform: translateY(4px); }
 @media (max-width: 700px) {
   .reading { padding: 12px 14px 40px; flex-wrap: wrap; }
   .split-row { grid-template-columns: 1fr; gap: 4px; }
@@ -7628,8 +11915,23 @@ watch(
 .sb-right { display: flex; align-items: center; justify-content: flex-end; gap: 12px; text-align: right; }
 .sb-idx { flex-shrink: 0; }
 .sb-play { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
-.play-btn { min-width: 44px; font-size: 15px; }
+.play-btn { min-width: 44px; font-size: 15px; display: inline-flex; align-items: center; justify-content: center; padding-left: 0; padding-right: 0; }
 .sb-slider { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
+/* 循环方式：一排小圆钮，选中的浮起来 */
+.loop-seg {
+  display: inline-flex; gap: var(--space-2xs); padding: var(--space-2xs);
+  border-radius: var(--radius-full); background: var(--c-surface-2);
+}
+.loop-btn {
+  width: 28px; height: 28px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: none; border-radius: var(--radius-full); background: none;
+  color: var(--c-text-3); font-size: var(--icon-sm); cursor: pointer;
+  transition: background var(--dur-base), color var(--dur-base), box-shadow var(--dur-base), transform var(--dur-fast);
+  &:hover { color: var(--c-text); background: var(--c-hover); }
+  &:active { transform: scale(.92); }
+  &.on { background: var(--c-surface); color: var(--c-accent); box-shadow: var(--c-shadow-sm); }
+}
 .sl-pick {
   flex-shrink: 0; border: none; background: none; cursor: pointer;
   font-size: 12.5px; font-family: inherit; color: var(--c-text-2);
@@ -7807,22 +12109,70 @@ watch(
  * 六个预设走各自的 .hl-xxx 类，自定义走这一条，两套互不干扰。
  */
 .hl-custom {
-  background: var(--lb-custom-hl, #c9b287);
-  border-bottom: 2px solid color-mix(in srgb, var(--lb-custom-hl, #c9b287) 70%, #000);
+  --hl-bg: var(--lb-custom-hl, #c9b287);
+  --hl-ln: color-mix(in srgb, var(--lb-custom-hl, #c9b287) 70%, #000);
 }
 
-.reading-mark { border-radius: 2px; cursor: pointer; }
-.hl-sand { background: #f3d98a; border-bottom: 2px solid #c9a227; }
-.hl-sage { background: #b8d4a8; border-bottom: 2px solid #6b9450; }
-.hl-mist { background: #a8c8dc; border-bottom: 2px solid #4a7fa0; }
-.hl-rose { background: #e8b0b0; border-bottom: 2px solid #c06868; }
-.hl-lilac { background: #c8b8e0; border-bottom: 2px solid #8868b8; }
-.hl-clay { background: #e0b088; border-bottom: 2px solid #b87038; }
+/* 每个颜色只定一对变量（底色、线色）：荧光用底色 + 下边线，画线用线色 —— 同一套颜色两种用法 */
+.hl-sand { --hl-bg: #f3d98a; --hl-ln: #c9a227; }
+.hl-sage { --hl-bg: #b8d4a8; --hl-ln: #6b9450; }
+.hl-mist { --hl-bg: #a8c8dc; --hl-ln: #4a7fa0; }
+.hl-rose { --hl-bg: #e8b0b0; --hl-ln: #c06868; }
+.hl-lilac { --hl-bg: #c8b8e0; --hl-ln: #8868b8; }
+.hl-clay { --hl-bg: #e0b088; --hl-ln: #b87038; }
+.reading-mark { background: var(--hl-bg); border-bottom: 2px solid var(--hl-ln); border-radius: 2px; cursor: pointer; }
+/*
+ * 字下面画线：直线 / 双线 / 波浪线。
+ * 用外层 span 的背景画，不用 text-decoration：Chromium 的波浪下划线在每个单词（每个 span）、每个空格处重新起头，
+ * 高低接不上（2026-11-12 用户截图）。背景在整条线的 span 上连续铺，换行处也接着画。线色是这个颜色的 --hl-ln。
+ */
+.mk-line {
+  /* 2026-11-21 加粗：直线 3px，双线两条 2px、间隔 3px（用户：线可以粗一点） */
+  --ln-b: 2px;
+  padding-bottom: 8px; cursor: pointer;
+  background-image: linear-gradient(var(--hl-ln), var(--hl-ln));
+  background-size: 100% 3px; background-position: 0 100%; background-repeat: no-repeat;
+}
+.mk-line.mk-double {
+  background-image: linear-gradient(var(--hl-ln), var(--hl-ln)), linear-gradient(var(--hl-ln), var(--hl-ln));
+  background-size: 100% var(--ln-b), 100% var(--ln-b);
+  background-position: 0 100%, 0 calc(100% - 5px);
+}
+/* 波浪：一段正弦的 SVG（waveImage 按线色生成，行内变量 --wave-img），横向平铺 */
+.mk-line.mk-wave {
+  background-image: var(--wave-img);
+  background-size: 14px 7px;
+  background-position: 0 100%;
+  background-repeat: repeat-x;
+}
+/* 划线菜单里的样子图标：一段只有线（或荧光）的短条，不带字。用 background-color，不用 background 简写（会把画线的背景图冲掉） */
+.mark-menu .mm-ic { display: block; width: 20px; height: 9px; padding: 0; }
+.mark-menu .mc-styles .mm-ic { width: 16px; height: 8px; }
 .zh-marked { background: #fdf3e0; border-radius: 4px; padding: 2px 4px; margin: -2px -4px; }
 .word-token { cursor: pointer; border-radius: 3px; padding: 0 1px; }
 .word-token:hover { background: #fde9c8; }
 
 .notes-area p { margin: 0 0 8px; }
+/* 笔记里的内容：粘进来的表格、标题、列表；画线的句子；划的重点 */
+.notes-area { overflow-wrap: break-word; word-break: normal; }
+.notes-area h4 { margin: var(--space-sm) 0 var(--space-2xs); font-size: var(--text-sm); color: var(--c-text); }
+.notes-area ul, .notes-area ol { margin: 0 0 8px; padding-left: 1.4em; }
+.notes-area code { padding: 0 3px; border-radius: var(--radius-sm); background: var(--c-surface-2); font-size: 12px; }
+.notes-area .note-table { max-width: 100%; overflow-x: auto; margin: 4px 0 10px; }
+.notes-area table { border-collapse: collapse; font-size: 12px; line-height: 1.55; }
+.notes-area th, .notes-area td { min-width: 6em; padding: 4px 6px; border: 1px solid var(--c-line); vertical-align: top; text-align: left; }
+.notes-area th { background: var(--c-surface-2); font-weight: 600; color: var(--c-text); white-space: nowrap; }
+.notes-area .note-sent { margin-top: 10px; line-height: 2.1; }
+.notes-area .note-sent .note-mark-link { color: var(--c-text); text-decoration: none; }
+.ns-line, .nm-line {
+  text-decoration-line: underline; text-decoration-color: var(--hl-ln);
+  text-decoration-thickness: 2px; text-underline-offset: 4px; text-decoration-skip-ink: none;
+}
+.ns-double, .nm-double { text-decoration-style: double; }
+.ns-wave, .nm-wave { text-decoration-style: wavy; text-decoration-thickness: 1.5px; }
+.notes-area mark.nm { color: inherit; background: none; border-radius: 2px; }
+.notes-area mark.nm-fill { background: var(--hl-bg); }
+.notes-area .note-grammar { margin: 2px 0 10px 6px; padding-left: 10px; border-left: 2px solid var(--c-line); font-size: 12.5px; color: var(--c-text-2); }
 .notes-area p:last-child { margin-bottom: 0; }
 .notes-area strong { color: var(--c-text); }
 .note-mark-link {
@@ -7833,9 +12183,20 @@ watch(
 }
 .note-mark-link:hover { text-decoration-style: solid; }
 .note-expand-btn {
-  border: none; background: none; cursor: pointer; color: var(--c-text-2); font-size: 11.5px; padding: 0 0 0 4px;
+  display: inline-flex; align-items: center; justify-content: center; vertical-align: 1px;
+  min-width: 18px; height: 18px; margin: 0 1px; padding: 0 3px;
+  border: none; border-radius: var(--radius-sm); background: none; cursor: pointer;
+  color: var(--c-text-3); font-size: 11px; line-height: 1;
+  transition: background var(--dur-base), color var(--dur-base);
 }
-.note-expand-btn:hover:not(:disabled) { color: var(--c-text-2); }
+.note-expand-btn:hover:not(:disabled) { background: var(--c-hover); color: var(--c-accent); }
+.note-universe-btn {
+  display: inline-flex; align-items: center; gap: 2px; padding: 0 var(--space-2xs);
+  border: none; border-radius: var(--radius-sm); background: none; cursor: pointer;
+  color: var(--c-text-3); font: inherit; font-size: var(--text-xs);
+  transition: background var(--dur-base), color var(--dur-base);
+}
+.note-universe-btn:hover { background: var(--c-hover); color: var(--c-accent); }
 .note-expand-btn:disabled { cursor: default; }
 .note-word-detail {
   font-size: 12.5px; color: var(--c-text-2); margin: 2px 0 10px 6px; padding-left: 10px; border-left: 2px solid var(--c-line);
@@ -7843,6 +12204,14 @@ watch(
 .note-word-detail p { margin: 0 0 4px; }
 .note-word-detail p:last-child { margin-bottom: 0; }
 .note-word-detail.collapsed { display: none; }
+.note-word-detail .nd-ph { color: var(--c-text-2); margin-bottom: var(--space-2xs); }
+.note-word-detail .nd-m { color: var(--c-text); margin-bottom: var(--space-2xs); }
+.note-word-detail .nd-pos { display: inline-block; margin-right: var(--space-xs); padding: 0 var(--space-xs); border-radius: var(--radius-sm); background: var(--c-surface-2); color: var(--c-text-2); font-size: 11px; }
+.note-word-detail .nd-k { margin: var(--space-xs) 0 var(--space-2xs); color: var(--c-text); font-weight: 600; }
+.note-word-detail .nd-ex { margin-bottom: var(--space-2xs); }
+.note-word-detail .nd-en { color: var(--c-text); }
+.note-word-detail .nd-zh, .note-word-detail .nd-p, .note-word-detail .nd-li { color: var(--c-text-2); }
+.note-word-detail .nd-tag { display: inline-block; margin: 0 var(--space-xs) var(--space-2xs) 0; padding: 0 var(--space-xs); border-radius: var(--radius-sm); background: var(--c-surface-2); }
 
 .reader-wrap { position: relative; flex: 1; min-width: 0; }
 .lb-toast {
@@ -7877,6 +12246,11 @@ watch(
   padding-left: var(--space-lg);
 }
 .exam-passage-title { text-align: center; margin: 0 0 var(--space-lg); font-size: var(--text-lg); }
+.exam-passage-sub {
+  text-align: center; margin: calc(-1 * var(--space-sm)) 0 var(--space-lg);
+  font-size: var(--text-sm); color: var(--c-text-2); font-style: italic;
+}
+.exam-passage-sub-zh { display: block; font-style: normal; color: var(--c-text-3); }
 /* 作文：题目（题干、图、自己写）在左，范文在右 */
 .exam-wrap.on.writing { grid-template-columns: minmax(360px, 1fr) minmax(0, 1.1fr); }
 .exam-wrap.on.writing > .exam-side {
@@ -7886,55 +12260,71 @@ watch(
   border-right: 1px solid var(--c-line-soft);
   padding-right: var(--space-lg);
 }
+/* 作文没有范文（四六级写作、翻译）：只有题目栏，居中一栏 */
+.exam-wrap.on.writing.solo { grid-template-columns: minmax(0, 1fr); }
+.exam-wrap.on.writing.solo > .content { display: none; }
+.exam-wrap.on.writing.solo > .exam-side { width: 100%; max-width: 860px; margin: 0 auto; border-right: none; padding-right: 0; max-height: none; overflow: visible; position: static; }
+/* 听力：题目和原文不并排，一次只看一样 */
+.exam-wrap.on.listening { grid-template-columns: minmax(0, 1fr); }
+.exam-wrap.on.listening > .exam-side { position: static; border-left: none; padding-left: 0; }
+.exam-wrap.on.listening:not(.show-script) > .content,
+.exam-wrap.on.listening.show-script > .exam-side { display: none; }
+/* 听力对照：左边录音原文、右边题目，和阅读一样并排 */
+.exam-wrap.on.listening.paired { grid-template-columns: minmax(0, 1.1fr) minmax(360px, 1fr); }
+.exam-wrap.on.listening.paired > .content { display: block; }
+.exam-wrap.on.listening.paired > .exam-side {
+  display: block;
+  position: sticky;
+  top: var(--space-md);
+  border-left: 1px solid var(--c-line-soft);
+  padding-left: var(--space-lg);
+}
+/* 解析模式：原文里答案所在的句子 */
+.exam-wrap .sentence-row.ev-sent,
+.exam-wrap .split-row.ev-sent {
+  margin-left: calc(-1 * var(--space-sm)); padding-left: var(--space-sm);
+  border-left: 3px solid var(--c-success);
+  background: var(--c-success-soft);
+  border-radius: var(--radius-sm);
+}
+.exam-wrap span.ev-sent {
+  background: var(--c-success-soft);
+  border-radius: var(--radius-sm);
+  -webkit-box-decoration-break: clone; box-decoration-break: clone;
+}
+.exam-wrap .sentence-row.ev-focus,
+.exam-wrap .split-row.ev-focus { border-left-color: var(--c-accent); background: var(--c-accent-soft); }
+.exam-wrap span.ev-focus { background: var(--c-accent-soft); box-shadow: 0 2px 0 var(--c-accent); }
+.q-tags { display: inline-flex; gap: var(--space-2xs); margin-right: var(--space-xs); vertical-align: 0.15em; }
+/* 单句对照、左右分栏里句子是一整块：标记浮在句首，和句子同一行 */
+.exam-wrap .en > .q-tags { float: left; margin-top: 0.3em; }
+.q-tag {
+  display: inline-flex; align-items: center;
+  height: 1.45em; padding: 0 var(--space-2xs);
+  border: none; border-radius: var(--radius-sm);
+  background: var(--c-success); color: var(--c-text-on-accent);
+  font: inherit; font-size: var(--text-xs); font-weight: 700; line-height: 1;
+  cursor: pointer; user-select: none;
+  transition: transform var(--dur-fast), filter var(--dur-fast);
+}
+.q-tag:hover { filter: brightness(1.1); transform: translateY(-0.1em); }
+.q-tag.wrong { background: var(--c-danger); }
+.q-tag.focus { background: var(--c-accent); }
 @media (max-width: 900px) {
-  .exam-wrap.on { grid-template-columns: 1fr; }
+  .exam-wrap.on, .exam-wrap.on.listening.paired { grid-template-columns: 1fr; }
+  .exam-wrap.on.listening.paired > .exam-side { position: static; border-left: none; padding-left: 0; }
   .exam-wrap.on.writing { grid-template-columns: 1fr; }
   .exam-wrap.on.writing > .exam-side { border-right: none; padding-right: 0; }
   .exam-wrap.on > .content, .exam-wrap.on > .exam-side { max-height: none; overflow: visible; }
   .exam-wrap.on > .exam-side { position: static; border-left: none; padding-left: 0; }
 }
-.chapter-toc {
-  position: fixed;
-  left: calc(var(--lb-nav-w, 178px) + 14px);
-  top: 56px;
-  /* 宽度对齐 TypeWords 的 --panel-width: 24rem，原来 210px 太窄，
-     章节名一律被截断成省略号。 */
-  width: 24rem;
-  max-width: calc(100vw - var(--lb-nav-w, 178px) - 3rem);
-  max-height: calc(100vh - 76px);
-  z-index: 40;
-  display: flex;
-  flex-direction: column;
-  background: var(--c-surface);
-  border: 1px solid var(--c-line);
-  border-radius: 12px;
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.07);
-  overflow: hidden;
-  padding: 0 0.5rem 0.5rem;
-}
-.chapter-toc.folded { width: auto; }
-
-.toc-fold {
-  border: none;
-  background: transparent;
-  color: var(--c-text-2);
-  font-size: 0.9rem;
-  padding: 0.7rem 0.75rem;
-  cursor: pointer;
-  text-align: left;
-  flex-shrink: 0;
-  &:hover { color: var(--c-text); }
-}
-/* 目录尺度对齐 TypeWords：面板 --panel-width 24rem，
-   列表 .list { gap: 1rem }，正文级字号（它的 .translate 是 1rem）。
-   原来是 12.5px 字号 + 5px 内边距，挤成一小团。 */
 .toc-scroll {
+  flex: 1; min-height: 0;
   overflow-y: auto;
-  border-top: 1px solid var(--c-line);
-  padding: 0.6rem 0;
+  padding-top: var(--space-xs);
   display: flex;
   flex-direction: column;
-  gap: 0.25rem;
+  gap: var(--space-2xs);
 }
 .toc-row {
   display: flex;
@@ -7955,7 +12345,6 @@ watch(
 }
 
 @media (max-width: 1280px) {
-  .chapter-toc { top: 84px; right: 8px; width: 168px; }
 }
 @media (max-width: 860px) {
   .chapter-toc { display: none; }
@@ -8017,4 +12406,43 @@ watch(
 .rc-verdict { width: 62px; flex-shrink: 0; text-align: right; color: var(--c-text-2); }
 .rc-verdict.off { color: var(--c-accent); }
 .rc-pad { width: 28px; flex-shrink: 0; }
+
+/* ---------- 手机 / 横屏适配 ---------- */
+@media (max-width: 600px) and (orientation: portrait) {
+  .toolbar { gap: var(--space-xs); }
+}
+/* 手机横屏：保留左右两栏（覆盖上面 ≤900px 时改成上下叠的规则），压缩留白 */
+@media (orientation: landscape) and (max-height: 540px) {
+  .reading, .reading.exam-wide { padding: var(--space-2xs) var(--space-xs) var(--space-sm); gap: var(--space-xs); }
+  .article-view, .reading.exam-wide .article-view { padding: var(--space-xs) var(--space-sm); border-radius: var(--radius-lg); }
+  .article-title { font-size: var(--text-lg); }
+  .toolbar {
+    flex-wrap: nowrap; overflow-x: auto; gap: var(--space-xs); margin-bottom: var(--space-xs);
+    -webkit-overflow-scrolling: touch; scrollbar-width: none;
+    mask-image: linear-gradient(to right, black 92%, transparent); /* 遮罩只看透明度 */
+  }
+  .toolbar::-webkit-scrollbar { display: none; }
+  .toolbar > * { flex-shrink: 0; }
+  .exam-wrap.on, .exam-wrap.on.writing, .exam-wrap.on.listening.paired {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: var(--space-sm);
+    font-size: var(--text-sm);
+  }
+  .exam-wrap.on > .content,
+  .exam-wrap.on > .exam-side {
+    position: sticky; top: var(--space-2xs);
+    max-height: calc(100vh - var(--space-sm));
+    max-height: calc(100dvh - var(--space-sm));
+    overflow-y: auto; overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+  .exam-wrap.on > .exam-side { border-left: 1px solid var(--c-line-soft); padding-left: var(--space-sm); }
+  .exam-wrap.on.writing > .exam-side { border-left: none; padding-left: 0; border-right: 1px solid var(--c-line-soft); padding-right: var(--space-sm); }
+  .chapter-toc { display: none; }
+  .exam-passage-title { margin-bottom: var(--space-xs); font-size: var(--text-base); }
+}
+/* 触屏没有悬停：靠 hover 才出现的删除 / 导出按钮常显 */
+@media (hover: none) {
+  .a-del, .a-export, .a-cleanup { opacity: 1; }
+}
 </style>

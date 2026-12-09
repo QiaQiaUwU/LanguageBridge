@@ -23,7 +23,7 @@ import { fileURLToPath } from 'node:url'
 import { exec, spawn, spawnSync } from 'node:child_process'
 import { networkInterfaces } from 'node:os'
 import { createDataStore } from './dataStore.mjs'
-import { handleDataApi, setMediaRoot } from './dataApi.mjs'
+import { handleDataApi, setMediaRoot, setMediaFallbacks } from './dataApi.mjs'
 import { runVocabverseImportIfNeeded } from './importVocabverse.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -39,7 +39,12 @@ const ROOT = join(__dirname, '..')
 const DATA_ROOT = process.env.LB_DATA_ROOT || ROOT
 /** 打包运行：没有源码、没有 node_modules，不要去装依赖或重新构建 */
 const PACKAGED = process.env.LB_PACKAGED === '1'
-const DIST = join(ROOT, 'dist')
+/**
+ * 前端产物目录。桌面版用自己的 dist-app/（打包脚本单独构建），
+ * 不和浏览器版共用 dist/ —— 浏览器版开着时会占住 dist 里的文件，
+ * 打包那一刻重建 dist 失败一半，装进 exe 的就是残缺的产物（页面 Not found、分包 CSS 加载失败）。
+ */
+const DIST = process.env.LB_DIST || join(ROOT, 'dist')
 // VocabVerse 词汇解释数据的落脚点——刻意不放进 public/ 或 dist/，避免被 Vite 构建
 // 当成静态资源反复清空/复制（这批文件量大，之前放在 public/data/ 下时，
 // 每次 npm run build 都要清空重来，Windows 下容易因为文件被占用而构建失败）。
@@ -97,9 +102,24 @@ const dataStore = createDataStore(DATA_ROOT, RESOURCES_DIR)
 // 音频存 <项目>/resources/media/，跟文章、词库释义放在一起。
 // 老版本落在 data/media/，setMediaRoot 里会自动搬过来。
 setMediaRoot(DATA_ROOT, RESOURCES_DIR)
+// 别的数据目录里的音频：程序自己的文件夹、桌面版默认的 %APPDATA%\LanguageBridge
+setMediaFallbacks([
+  join(ROOT, 'resources', 'media'),
+  join(ROOT, 'data', 'media'),
+  join(DATA_ROOT, 'data', 'media'),
+  ...(process.env.APPDATA ? [join(process.env.APPDATA, 'LanguageBridge', 'resources', 'media'), join(process.env.APPDATA, 'LanguageBridge', 'data', 'media')] : [])
+])
 
 const PORT_FILE = join(DATA_ROOT, 'port.txt')
 const DEFAULT_PORT = 58712
+/**
+ * 家端口：这份数据固定用的端口，第一次成功启动时记下，之后不再改。
+ *
+ * 浏览器按「地址 + 端口」分开存东西（下载过的对轴模型、界面上的各种记忆、早年存在浏览器里的音频）。
+ * 原来的做法是「端口被占就往上找一个，并把新端口写回 port.txt」——上一个服务没退干净时再启动一次，
+ * 端口就永久 +1，58712 一路漂到 58719，每漂一次浏览器里那些东西就像全丢了一遍。
+ */
+const PORT_HOME_FILE = join(DATA_ROOT, 'port-home.txt')
 // 这两个哈希标记文件特意放在项目根目录，不放 dist/ 里面——vite.config.ts 里
 // build.emptyOutDir=true，dist/ 每次构建都会被清空重建，标记存里面的话下次构建前
 // 就被自己删掉了，等于白存，永远检测不到"没变"。
@@ -113,8 +133,11 @@ function readConfiguredPort() {
     const n = parseInt(argPort.split('=')[1], 10)
     if (n > 0) return n
   }
-  if (existsSync(PORT_FILE)) {
-    const n = parseInt(readFileSync(PORT_FILE, 'utf-8').trim(), 10)
+  // 「家端口」排在 port.txt 前面：port.txt 记的是这一次实际用的端口（壳靠它找服务），
+  // 临时被挤到别的端口时它会变；家端口不变，下次空出来就回去
+  for (const f of [PORT_HOME_FILE, PORT_FILE]) {
+    if (!existsSync(f)) continue
+    const n = parseInt(readFileSync(f, 'utf-8').trim(), 10)
     if (n > 0) return n
   }
   return DEFAULT_PORT
@@ -497,6 +520,48 @@ function ensureBuilt() {
   }
 }
 
+/**
+ * 旧端口。
+ *
+ * 浏览器按「地址 + 端口」分开存东西。端口被占、往上挪过一次之后，
+ * 以前存在浏览器里的老音频就都留在旧端口名下，新端口的页面读不到，看上去像是丢了。
+ * 所以正式端口之外，把默认端口附近那几个也顺手占上（只对本机开放、占不到就算了）：
+ *   · /migrate-audio.html 和 /api/* 照常应答 —— 页面靠它把旧端口名下的音频搬到后端
+ *   · 其它页面请求一律转回正式端口，免得又在旧端口名下存出一份新数据
+ */
+let MAIN_PORT = 0
+const ALIAS_PORTS = []
+const aliasServers = []
+/** 只在页面要找旧端口名下的东西时才开，找完就关，平时不占端口（常驻占着会把别的实例挤走） */
+async function openAliasPorts(server) {
+  if (aliasServers.length) return
+  const ports = []
+  for (let p = DEFAULT_PORT; p < DEFAULT_PORT + 12; p++) if (p !== MAIN_PORT) ports.push(p)
+  await Promise.all(ports.map(p => new Promise(resolve => {
+    const alias = createServer((req, res) => server.emit('request', req, res))
+    alias.once('error', () => resolve())   // 被占着：这个端口名下的这次找不了
+    alias.once('listening', () => { ALIAS_PORTS.push(p); aliasServers.push(alias); resolve() })
+    alias.listen(p, '127.0.0.1')
+  })))
+}
+function closeAliasPorts() {
+  for (const a of aliasServers.splice(0)) { try { a.close(); a.closeAllConnections?.() } catch { /* 已经关了 */ } }
+  ALIAS_PORTS.length = 0
+}
+
+/** 那个端口上如果是本项目的服务，返回它的自述（旧版本的服务没有 dataRoot） */
+async function whoIsOn(p) {
+  try {
+    const ctl = new AbortController()
+    const t = setTimeout(() => ctl.abort(), 800)
+    const r = await fetch(`http://127.0.0.1:${p}/api/health`, { signal: ctl.signal })
+    clearTimeout(t)
+    if (!r.ok) return null
+    const j = await r.json()
+    return j && j.ok ? j : null
+  } catch { return null }
+}
+
 async function tryPort(port) {
   return new Promise(resolve => {
     const srv = createServer()
@@ -677,20 +742,65 @@ async function main() {
   if (!existsSync(DATA_ROOT)) mkdirSync(DATA_ROOT, { recursive: true })
   migrateOldWordExplanationsLocation()
   migrateArticlesToResources()
-  if (!PACKAGED) {
+  /*
+   * 开机自启（Electron 壳传 LB_FAST_START）：上次的构建产物在就直接用，不在开机时 npm install / vite build ——
+   * 那一步常常比壳等的时间长，开机起不来（2026-12-02）。源码更新了的话，下次手动打开时照常重新构建。
+   */
+  const fast = process.env.LB_FAST_START === '1' && existsSync(join(DIST, 'index.html'))
+  if (!PACKAGED && fast) {
+    console.log('开机启动：先用上次的构建产物，跳过依赖检查和重新构建')
+  } else if (!PACKAGED) {
     ensureDepsInstalled()
     ensureBuilt()
+  } else if (!existsSync(join(DIST, 'index.html'))) {
+    // 打包漏了前端产物：直接退出并说明，壳会把这句话连同日志弹出来，而不是开一个写着 Not found 的窗口
+    console.error('安装包里缺少前端文件：' + join(DIST, 'index.html') + '。请重新打包。')
+    process.exit(2)
   }
   const preferred = readConfiguredPort()
   // let 而不是 const：端口被别的程序占住时下面的 error 处理会改它
-  let port = await findFreePort(preferred)
-  if (port !== preferred) {
-    console.log(`端口 ${preferred} 被占用，改用 ${port}`)
+  let port = preferred
+  if (!(await tryPort(preferred))) {
+    const who = await whoIsOn(preferred)
+    if (who && who.dataRoot === DATA_ROOT) {
+      // 同一份数据的服务已经在跑（上次没关、或者又点了一次）：不再起第二个，用它
+      const url = `http://127.0.0.1:${preferred}`
+      console.log('LanguageBridge 已经在运行了，直接打开：' + url)
+      try { writeFileSync(PORT_FILE, String(preferred)) } catch { /* 不影响 */ }
+      openBrowser(url)
+      setTimeout(() => process.exit(0), 1500)
+      return
+    }
+    // 被别的程序、或者另一份数据的服务占着：这一次先用别的端口，家端口不改，下次空出来就回去
+    port = await findFreePort(preferred + 1)
+    console.log(`端口 ${preferred} 被占用，这次改用 ${port}`)
   }
 
   const server = createServer(async (req, res) => {
     try {
       const urlPath = decodeURIComponent(req.url.split('?')[0])
+
+      // 旧端口（见下面的 listenAliasPorts）：告诉页面有哪些；从旧端口进来看页面的，转回正式端口
+      if (req.method === 'GET' && urlPath === '/api/alias-ports') {
+        const q = new URL(req.url, 'http://x').searchParams
+        if (q.get('close')) closeAliasPorts()
+        else if (q.get('open')) await openAliasPorts(server)
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
+        res.end(JSON.stringify({ ports: ALIAS_PORTS }))
+        return
+      }
+      // 这个端口上是谁、用的哪份数据：再启动一次时靠它判断是「同一份已经在跑」还是「另一份」
+      if (req.method === 'GET' && urlPath === '/api/health') {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
+        res.end(JSON.stringify({ ok: true, dataRoot: DATA_ROOT, port: MAIN_PORT }))
+        return
+      }
+      if (MAIN_PORT && req.socket.localPort !== MAIN_PORT && req.method === 'GET' && !urlPath.startsWith('/api/') && urlPath !== '/migrate-audio.html') {
+        const host = String(req.headers.host || '127.0.0.1').replace(/:\d+$/, '')
+        res.writeHead(302, { Location: `http://${host}:${MAIN_PORT}${req.url}` })
+        res.end()
+        return
+      }
 
       if (req.method === 'POST' && urlPath === '/__ai_proxy') {
         await handleAiProxy(req, res)
@@ -743,6 +853,9 @@ async function main() {
       if (!existsSync(filePath) && (urlPath.startsWith('/ort/') || urlPath.startsWith('/models/'))) {
         const pub = join(ROOT, 'public', urlPath)
         if (existsSync(pub)) filePath = pub
+        // 对轴模型由后端管：下载过一次就在数据目录的 resources/models/ 里
+        const kept = join(RESOURCES_DIR, urlPath)
+        if (!existsSync(filePath) && urlPath.startsWith('/models/') && existsSync(kept)) filePath = kept
       }
 
       const st = existsSync(filePath) ? await stat(filePath) : null
@@ -793,7 +906,7 @@ async function main() {
       }
       const next = await findFreePort(port + 1).catch(() => null)
       if (next) {
-        console.log(`端口 ${port} 被别的程序占着，改用 ${next}`)
+        console.log(`端口 ${port} 被别的程序占着，这次改用 ${next}`)
         try { writeFileSync(PORT_FILE, String(next)) } catch { /* 写不了就只影响下次 */ }
         port = next
         server.listen(port, '0.0.0.0')
@@ -805,6 +918,9 @@ async function main() {
   })
 
   server.listen(port, '0.0.0.0', () => {
+    MAIN_PORT = port
+    // 第一次成功启动：记下家端口
+    if (!existsSync(PORT_HOME_FILE)) { try { writeFileSync(PORT_HOME_FILE, String(port)) } catch { /* 写不了就下次再记 */ } }
     const url = `http://127.0.0.1:${port}`
     // 每次成功监听都把端口写下来：Electron 壳靠这个文件找服务，
     // 只在换端口时写的话，壳可能读到上一次的旧端口。

@@ -14,8 +14,8 @@
  * 「它还在动吗，大概还要多久」。
  */
 
-import { spawn } from 'node:child_process'
-import { existsSync, readFileSync, writeFileSync, statSync, readdirSync } from 'node:fs'
+import { spawn, spawnSync } from 'node:child_process'
+import { existsSync, readFileSync, writeFileSync, statSync, readdirSync, mkdirSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -71,6 +71,48 @@ function drawBar(ratio, elapsedSec, note) {
   // \r 回到行首原地刷新，不刷屏
   process.stdout.write(`\r  ${bar} ${pct}%  已用 ${mm}:${ss}${eta}  ${note}   `)
 }
+
+/**
+ * 打包前的体检。以前打出来「打不开」的几个真实原因，在这里提前拦住：
+ *  - dist/index.html 是占位文件（仓库里曾经提交过一个内容为 dummy 的 index.html），
+ *    打进去以后窗口就是一片白
+ *  - 没构建过就打包
+ *  - resources/ 不存在时 extraResources 报错
+ */
+const PKG_CMD = process.platform === 'win32' ? 'npm.cmd' : 'npm'
+if (process.argv.includes('--prebuild')) {
+  console.log('  先构建前端（vite build）…')
+  const r = spawnSync(PKG_CMD, ['run', 'build:app'], { cwd: ROOT, stdio: 'inherit', shell: process.platform === 'win32' })
+  if (r.status !== 0) { console.error('  前端构建失败，停止打包。'); process.exit(r.status || 1) }
+}
+/**
+ * 产物完整性：index.html 和每个 JS 里引用到的 assets/xxx 都得真实存在。
+ * 2026-09-24 的包就是这样坏的：index.js 在，UniversePage-xxx.css 不在 → 「Unable to preload CSS」；
+ * 更严重时 index.html 本身不在 → 整窗 Not found。
+ */
+function missingAssets(dir) {
+  const idx = join(dir, 'index.html')
+  if (!existsSync(idx) || statSync(idx).size < 200 || !/<script[^>]+src=/.test(readFileSync(idx, 'utf8'))) return ['index.html']
+  const miss = new Set()
+  const files = [idx]
+  const assets = join(dir, 'assets')
+  if (existsSync(assets)) for (const f of readdirSync(assets)) if (/\.(js|mjs|css|html)$/.test(f)) files.push(join(assets, f))
+  for (const f of files) {
+    for (const m of readFileSync(f, 'utf8').matchAll(/assets\/([\w.\-]+\.(?:js|mjs|css|wasm|woff2?|png|svg))/g)) {
+      if (!existsSync(join(assets, m[1]))) miss.add('assets/' + m[1])
+    }
+  }
+  return [...miss]
+}
+const APP_DIST = join(ROOT, 'dist-app')
+const miss0 = missingAssets(APP_DIST)
+if (miss0.length) {
+  console.error('')
+  console.error('  dist-app/ 不完整，缺：' + miss0.slice(0, 8).join('、') + (miss0.length > 8 ? ` 等 ${miss0.length} 个` : ''))
+  console.error('  用 npm run build:exe（会先单独构建 dist-app）。浏览器版开着也没关系，它用的是 dist/。')
+  process.exit(1)
+}
+mkdirSync(join(ROOT, 'resources'), { recursive: true })
 
 const started = Date.now()
 const expect = expectedBytes()
@@ -139,11 +181,22 @@ child.on('close', code => {
     if (finalSize > 10 * 1024 * 1024) writeFileSync(SIZE_FILE, String(finalSize))
   } catch { /* 记不下就下次还用兜底 */ }
 
-  const exe = join(OUT, 'LanguageBridge-桌面版.exe')
+  // 装进包里的那一份再查一遍
+  const packed = join(OUT, 'win-unpacked', 'resources', 'app', 'dist-app')
+  if (existsSync(packed)) {
+    const miss1 = missingAssets(packed)
+    if (miss1.length) {
+      console.error('  包里的前端文件不完整，缺：' + miss1.slice(0, 8).join('、') + '。不要分发这次的产物。')
+      process.exit(1)
+    }
+  }
   console.log('')
   console.log(`  打包完成，用时 ${mm}:${String(ss).padStart(2, '0')}`)
-  if (existsSync(exe)) {
-    console.log(`  产物：dist-desktop\\LanguageBridge-桌面版.exe（${(statSync(exe).size / 1024 / 1024).toFixed(0)}MB）`)
+  for (const f of readdirSync(OUT)) {
+    if (!f.endsWith('.exe')) continue
+    const kind = f.includes('安装') ? '安装版（推荐：装完桌面和开始菜单都有图标，启动快）'
+      : f.includes('免安装') ? '免安装版（单文件，每次启动要先解压，第一次打开会慢十几秒）' : ''
+    console.log(`  产物：dist-desktop\\${f}（${(statSync(join(OUT, f)).size / 1024 / 1024).toFixed(0)}MB）${kind ? '  ' + kind : ''}`)
   }
   console.log('')
 })

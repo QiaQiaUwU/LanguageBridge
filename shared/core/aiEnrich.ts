@@ -337,7 +337,8 @@ ${fields.join('\n')}${need.morphemes ? `
     "prefix": { "form": "前缀，如 in-", "meaning": "该前缀的含义，如 向内、不" },
     "root":   { "form": "词根，如 spect", "meaning": "该词根的含义，如 看" },
     "suffix": { "form": "后缀，如 -or", "meaning": "该后缀的含义，如 表示人或物" }
-  },` : ''}${need.family ? `
+  },
+  "formation": "构词逻辑：这几个零件怎么拼出现在的意思，一两句中文，如 in-（向内）+ spect（看）→ 往里看 → 检查；不能拆的词省略",` : ''}${need.family ? `
   "word_family": ["同一词根衍生出的其它常见单词"]` : ''}
 }
 
@@ -778,6 +779,11 @@ export async function enrichWordsWithAi(
       if (need.morphemes && canWrite('morphemes') && got.morphemes) {
         const m = pickMorphemes(got.morphemes)
         if (m) { w.morphemes = m; touched = true }
+      }
+      // 构词逻辑跟着词根词缀走：拆出了零件才要
+      if (need.morphemes && canWrite('morphemes') && typeof got.formation === 'string' && got.formation.trim() && (w.morphemes || got.morphemes)) {
+        w.formation = got.formation.trim()
+        touched = true
       }
 
       if (need.family && canWrite('family') && Array.isArray(got.word_family)) {

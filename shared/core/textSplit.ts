@@ -12,7 +12,8 @@ function isEnglishLine(line: string): boolean {
   return cjk === 0 && letters >= 2
 }
 
-const ABBR = /(?:^|\s)(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc|e\.g|i\.e|approx|No|Fig|Vol|U\.S|U\.K|[A-Z])$/
+// 前面可以是空格、左括号、左引号：「(e.g. more」原来因为前面是括号认不出缩写
+const ABBR = /(?:^|[\s(\[“‘"'])(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc|e\.g|i\.e|a\.m|p\.m|approx|No|Fig|Vol|U\.S|U\.K|[A-Z]|[a-z])$/
 
 /**
  * 英文分句。
@@ -159,13 +160,13 @@ export function detectBilingual(text: string): ArticleSentence[] | null {
   if (flat.length >= 4) {
     const lineResult: ArticleSentence[] = []
     let good = 0
-    for (let i = 0; i + 1 < flat.length; i += 2) {
+    // 原来固定两行一步，两行都是英文时第二行被直接丢掉，后面的配对也整体错位
+    for (let i = 0; i < flat.length;) {
       const a = flat[i], b = flat[i + 1]
-      const ka = kindOf(a), kb = kindOf(b)
-      if (ka === 'en' && kb === 'zh') { lineResult.push({ en: a, zh: b }); good++ }
-      else if (ka === 'zh' && kb === 'en') { lineResult.push({ en: b, zh: a }); good++ }
-      else if (ka === 'en') lineResult.push({ en: a, zh: '' })
-      else if (kb === 'en') lineResult.push({ en: b, zh: '' })
+      const ka = kindOf(a), kb = b != null ? kindOf(b) : 'other'
+      if (ka === 'en' && kb === 'zh') { lineResult.push({ en: a, zh: b }); good++; i += 2 }
+      else if (ka === 'zh' && kb === 'en') { lineResult.push({ en: b, zh: a }); good++; i += 2 }
+      else { if (ka === 'en') lineResult.push({ en: a, zh: '' }); i++ }
     }
     if (lineResult.length >= 3 && good / lineResult.length >= 0.6) return lineResult
   }
@@ -174,11 +175,13 @@ export function detectBilingual(text: string): ArticleSentence[] | null {
     const blocks = paras.map(p => p.map(stripMdInline).filter(Boolean).join(' '))
     const blockResult: ArticleSentence[] = []
     let good = 0
-    for (let i = 0; i + 1 < blocks.length; i += 2) {
+    for (let i = 0; i < blocks.length;) {
       const a = blocks[i], b = blocks[i + 1]
-      const ka = kindOf(a.slice(0, 60)), kb = kindOf(b.slice(0, 60))
-      const en = ka === 'en' ? a : kb === 'en' ? b : ''
-      const zh = ka === 'zh' ? a : kb === 'zh' ? b : ''
+      const ka = kindOf(a.slice(0, 60)), kb = b != null ? kindOf(b.slice(0, 60)) : 'other'
+      const paired = (ka === 'en' && kb === 'zh') || (ka === 'zh' && kb === 'en')
+      const en = ka === 'en' ? a : paired ? b : ''
+      const zh = paired ? (ka === 'zh' ? a : b) : ''
+      i += paired ? 2 : 1
       if (!en) continue
       for (const s of splitEnglishSentences(en)) blockResult.push({ en: s, zh: '' })
       if (zh && blockResult.length) { blockResult[blockResult.length - 1].zh = zh; good++ }

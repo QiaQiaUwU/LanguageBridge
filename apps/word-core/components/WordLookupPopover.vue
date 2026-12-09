@@ -50,7 +50,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, watch, ref } from 'vue'
-import { wordLookupState, closeWordLookup, runCollectMarkHook } from '@/shared/core/wordLookup'
+import { wordLookupState, closeWordLookup, runCollectMarkHook, collectedHere } from '@/shared/core/wordLookup'
 import { toast } from '@/shared/core/toast'
 import { playWord } from '@/shared/core/audio'
 import { useWordStore } from '@/shared/stores/wordStore'
@@ -84,6 +84,9 @@ function speak(w: string) {
 const collected = computed(() => {
   const w = wordLookupState.data?.word || wordLookupState.queryWord
   if (!w) return false
+  // 阅读页里：只看这本书里划没划过（别的文章收过、词库里有的不算），不亮星就能直接点星收藏、划上
+  const here = collectedHere(w, wordLookupState.queryWord || '')
+  if (here != null) return here
   const hit = wordStore.words.find(x => x.word.toLowerCase() === w.toLowerCase())
   return !!hit && hit.status === 'unknown'
 })
@@ -95,6 +98,7 @@ async function collectUnknown() {
   if (!w || collecting.value) return
   collecting.value = true
   try {
+    if (collected.value) { await runCollectMarkHook(w, { remove: true, surface: w }); return }
     const exist = wordStore.words.find(x => x.word.toLowerCase() === w.toLowerCase())
     if (exist) {
       await wordStore.updateWordFields(exist.id, { status: 'unknown' } as any)
@@ -143,9 +147,12 @@ async function collect() {
 async function doCollect(d: NonNullable<typeof wordLookupState.data>) {
   // 已经收过就是取消：把标记和笔记里那条一起撤掉
   if (collected.value) {
-    const hit = wordStore.words.find(x => x.word.toLowerCase() === d.word.toLowerCase())
-    if (hit) await wordStore.updateWordFields(hit.id, { status: 'unmarked' } as any)
-    await runCollectMarkHook(d.word, { remove: true })
+    // 阅读页自己管「这本书里收没收」：取消只撤这本书里的划线和笔记（词库状态由阅读页决定动不动）
+    if (collectedHere(d.word) == null) {
+      const hit = wordStore.words.find(x => x.word.toLowerCase() === d.word.toLowerCase())
+      if (hit) await wordStore.updateWordFields(hit.id, { status: 'unmarked' } as any)
+    }
+    await runCollectMarkHook(d.word, { remove: true, surface: wordLookupState.queryWord })
     return
   }
 

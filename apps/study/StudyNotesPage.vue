@@ -16,6 +16,8 @@
         <option value="note">笔记</option>
         <option value="ai">AI 文章</option>
         <option value="dictation">听写</option>
+        <option value="making">造句</option>
+        <option value="writing">写作</option>
         <option value="familyNote">词族笔记</option>
       </select>
       <input v-model="keyword" class="search" placeholder="搜索" />
@@ -105,7 +107,7 @@ interface NoteEntry {
    * chapterNote 某一章的笔记（存在 a.chapterNotes[i]）
    * article     AI 生成的文章本身（正文在 a.sentences，没有笔记）
    */
-  kind: 'note' | 'chapterNote' | 'article' | 'dictation' | 'familyNote'
+  kind: 'note' | 'chapterNote' | 'article' | 'dictation' | 'making' | 'writing' | 'familyNote'
   /** 听写正确率 */
   score?: number
   /** 生成来源的中文标签，没有就不是 AI 生成的 */
@@ -141,7 +143,7 @@ function toPreview(html: string): string {
 }
 
 const records = ref<StudyRecord[]>([])
-function isRecord(it: NoteEntry) { return it.kind === 'dictation' || it.kind === 'familyNote' }
+function isRecord(it: NoteEntry) { return it.kind === 'dictation' || it.kind === 'making' || it.kind === 'writing' || it.kind === 'familyNote' }
 
 const items = computed<NoteEntry[]>(() => {
   const groupName = new Map(readerStore.groups.map(g => [g.id, g.name]))
@@ -226,6 +228,19 @@ const items = computed<NoteEntry[]>(() => {
         key: r.id, id: r.id, title: `听写 · ${r.articleTitle}`, time: r.createdAt,
         preview: `${r.items.length} 句 · 漏词 ${r.counts.miss} · 拼错 ${r.counts.typo}`,
         chapterIdx: -1, kind: 'dictation', score: r.accuracy, html: ''
+      })
+    } else if (r.type === 'writing') {
+      out.push({
+        key: r.id, id: r.id, title: `写作 · ${r.question.title || r.articleTitle}`, time: r.createdAt,
+        preview: `${r.words} 词${r.score ? ` · ${r.score.overall.toFixed(1)} 分` : ''}`,
+        chapterIdx: -1, kind: 'writing', html: ''
+      })
+    } else if (r.type === 'making') {
+      const wrong = r.items.filter(i => i.accuracy < 100 && !i.review?.ok).length
+      out.push({
+        key: r.id, id: r.id, title: `造句 · ${r.articleTitle}`, time: r.createdAt,
+        preview: `${r.items.length} 题 · 错 ${wrong}`,
+        chapterIdx: -1, kind: 'making', score: r.accuracy, html: ''
       })
     } else {
       out.push({
@@ -363,6 +378,8 @@ function formatDate(t: string): string {
 
 function openSource(it: NoteEntry) {
   if (it.kind === 'dictation') { router.push(`/dictation/record/${it.id}`); return }
+  if (it.kind === 'making') { router.push(`/practice/record/${it.id}`); return }
+  if (it.kind === 'writing') { router.push(`/writing/record/${it.id}`); return }
   if (it.kind === 'familyNote') { router.push({ path: '/universe', query: { note: it.id } }); return }
   readerStore.selectArticle(it.id)
   // 带上章号，阅读助手打开后直接翻到那一章的笔记页

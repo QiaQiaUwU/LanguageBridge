@@ -165,7 +165,7 @@
           <span class="sd-no">{{ it.sentIdx + 1 }}</span>
           <div class="sd-row-body">
             <p class="sd-ops"><OpsLine :ops="it.ops" /></p>
-            <p class="sd-mine">{{ it.skipped ? '跳过' : it.typed || '—' }}</p>
+            <p class="sd-mine">{{ it.skipped ? '跳过' : it.typed }}</p>
             <p v-if="it.zh" class="sd-row-zh">{{ it.zh }}</p>
           </div>
           <span v-if="it.hints" class="sd-row-hint" title="提示次数"><i class="ri-lightbulb-line"></i>{{ it.hints }}</span>
@@ -179,7 +179,7 @@
 
 <script setup lang="ts">
 import { readJson } from '@/shared/core/safeStorage'
-import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch, type PropType } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useReaderStore } from './stores/readerStore'
 import type { ArticleSentence } from '@/shared/types/Article'
@@ -191,21 +191,7 @@ import {
 import { playSentence, stopAll } from '@/shared/core/audio'
 import { recordReview } from '@/shared/core/activityLog'
 import { toast } from '@/shared/core/toast'
-
-/** 一行对照：原文词按对齐结果着色，拼错的把输入标在下角 */
-const OpsLine = defineComponent({
-  props: { ops: { type: Array as PropType<AlignOp[]>, required: true } },
-  setup(p) {
-    return () => h('span', { class: 'ops' }, p.ops.map((o, k) => {
-      if (o.kind === 'ok') return h('span', { key: k, class: 'op ok' }, o.src)
-      if (o.kind === 'extra') return h('span', { key: k, class: 'op extra', title: '多写' }, o.typed)
-      if (o.kind === 'miss') return h('span', { key: k, class: 'op miss', title: '漏写' }, o.src)
-      return h('span', { key: k, class: `op ${o.kind}`, title: o.kind === 'moved' ? '顺序' : '拼错' }, [
-        o.src, h('sub', o.typed)
-      ])
-    }))
-  }
-})
+import OpsLine from './components/OpsLine.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -214,7 +200,8 @@ const reader = useReaderStore()
 const readonlyRecord = computed(() => route.name === 'DictationRecord')
 const articleId = computed(() => String(route.params.id || ''))
 const article = computed(() => reader.articles.find(a => a.id === articleId.value) || null)
-const sentences = computed<ArticleSentence[]>(() => (article.value?.sentences || []).filter(s => s.en?.trim()))
+// 章内小标题、「核心语块：」这种小标签不是要听写的内容
+const sentences = computed<ArticleSentence[]>(() => (article.value?.sentences || []).filter(s => s.en?.trim() && !s.head && !s.label))
 const title = computed(() => record.value?.articleTitle || article.value?.title || '听写')
 const hasTimedAudio = computed(() =>
   !!article.value?.audioUrl && sentences.value.some(s => s.audioStart != null && s.audioEnd != null)
@@ -755,13 +742,6 @@ onBeforeUnmount(() => {
 .sd-keys { margin: 0; color: var(--c-text-3); font-size: var(--text-xs); }
 
 .sd-ops { margin: 0; font-size: var(--text-base); line-height: 2; }
-:deep(.op) { display: inline-block; margin-right: .32em; padding: 0 3px; border-radius: var(--radius-sm); position: relative; }
-:deep(.op sub) { font-size: var(--text-2xs); margin-left: 2px; color: var(--c-text-2); }
-:deep(.op.ok) { color: var(--c-success); }
-:deep(.op.typo) { background: var(--c-warn-soft); color: var(--c-warn); }
-:deep(.op.moved) { background: var(--c-accent-soft); color: var(--c-accent); }
-:deep(.op.miss) { background: var(--c-surface-2); color: var(--c-text-3); text-decoration: underline dotted; }
-:deep(.op.extra) { color: var(--c-danger); text-decoration: line-through; }
 
 .s-full { color: var(--c-success); }
 .s-good { color: var(--c-accent); }

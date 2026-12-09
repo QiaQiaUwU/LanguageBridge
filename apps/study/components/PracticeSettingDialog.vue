@@ -30,7 +30,8 @@
       <hr class="sep" />
 
       <div class="row switch-row">
-        <label><input v-model="autoNext" type="checkbox" /> 打完自动跳下一个</label>
+        <label><input v-model="autoNext" type="checkbox" /> 自动切换</label>
+        <label v-if="!autoNext"><input v-model="readSentenceAfterTyped" type="checkbox" /> 完成后朗读例句</label>
         <label><input v-model="inputWrongClear" type="checkbox" /> 打错时清空整个输入</label>
       </div>
       <div class="row switch-row">
@@ -52,13 +53,16 @@
           <input v-model.number="repeatCustomCount" type="number" min="1" max="10" />
         </label>
         <label>
-          每组 <input v-model.number="groupSize" type="number" min="2" max="30" class="tiny" /> 词
+          每组 <input v-model.number="groupSize" type="number" min="2" max="30" class="tiny" /> 词，
+          每 <input v-model.number="moduleGroups" type="number" min="1" max="8" class="tiny" /> 组一个模块
         </label>
+        <label><input v-model="moduleCheck" type="checkbox" /> 模块检测</label>
+        <label><input v-model="retryWrong" type="checkbox" /> 错词回炉</label>
         <label><input v-model="flashcardTyping" type="checkbox" /> 卡片背单词先打字</label>
         <label><input v-model="autoMarkStatus" type="checkbox" /> 练完自动标注认识/模糊/不认识</label>
         <label><input v-model="autoMasterKnown" type="checkbox" /> 认识的词收进已掌握</label>
         <label>
-          场景学习间隔 <input v-model.number="scenarioEvery" type="number" min="0" max="200" class="tiny" /> 词
+          <input v-model="lessonOn" type="checkbox" /> 配套课文
           <span class="ai-dot" title="调用 AI">✦</span>
         </label>
         <label v-if="autoMarkStatus">
@@ -255,6 +259,12 @@ const flashcardTyping = ref(s.flashcardTyping !== false)
 const autoMarkStatus = ref(s.autoMarkStatus)
 const autoMasterKnown = ref(s.autoMasterKnown !== false)
 const scenarioEvery = ref(s.scenarioEvery ?? 30)
+/** 课文现在跟着模块走（一个模块学完就放学完的那一课），不再按「每 N 个词」触发；沿用 scenarioEvery 当开关 */
+const lessonOn = ref((s.scenarioEvery ?? 30) > 0)
+const moduleGroups = ref(s.moduleGroups || 3)
+const moduleCheck = ref(s.moduleCheck !== false)
+const retryWrong = ref(s.retryWrong !== false)
+const readSentenceAfterTyped = ref(s.readSentenceAfterTyped !== false)
 const statusKnownLimit = ref(s.statusKnownLimit)
 const statusFuzzyLimit = ref(s.statusFuzzyLimit)
 const ttsVoice = ref(s.ttsVoice)
@@ -340,7 +350,11 @@ function save() {
     flashcardTyping: flashcardTyping.value,
     autoMarkStatus: autoMarkStatus.value,
     autoMasterKnown: autoMasterKnown.value,
-    scenarioEvery: scenarioEvery.value,
+    scenarioEvery: lessonOn.value ? (scenarioEvery.value > 0 ? scenarioEvery.value : 30) : 0,
+    moduleGroups: Math.max(1, Math.min(8, moduleGroups.value || 3)),
+    moduleCheck: moduleCheck.value,
+    retryWrong: retryWrong.value,
+    readSentenceAfterTyped: readSentenceAfterTyped.value,
     statusKnownLimit: statusKnownLimit.value,
     statusFuzzyLimit: statusFuzzyLimit.value,
     ttsVoice: ttsVoice.value,

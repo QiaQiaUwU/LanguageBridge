@@ -18,6 +18,10 @@
           <span class="skin-name">{{ s.name }}</span>
         </button>
       </div>
+      <label class="ball-console-opt">
+        <input v-model="ballConsoleOn" type="checkbox" />
+        悬浮球播放操作台
+      </label>
     </section>
 
     <section class="card">
@@ -335,7 +339,7 @@
         <select v-model="palSetName" class="pal-select" @change="loadPalSet">
           <option value="">色卡</option>
           <option v-for="ps in palSets" :key="ps.name" :value="ps.name">
-            {{ ps.name }}{{ ps.builtin ? '（内置）' : '' }}
+            {{ ps.name }}{{ ps.builtin ? ' · 内置' : '' }}
           </option>
         </select>
         <input v-model="palNewName" class="pal-name-input" placeholder="名称" />
@@ -410,6 +414,39 @@
         </div>
       </div>
 
+      <!-- 句子划线：单词用荧光，句子在字下面画线；这里定默认的线色和线型，划的时候还能换 -->
+      <div class="op-row">
+        <div class="op-info">
+          <span class="op-name">句子划线</span>
+        </div>
+        <div class="hl-rows">
+          <div class="hl-picker">
+            <button
+              v-for="c in HL_COLORS"
+              :key="'ln' + c.name"
+              class="hl-dot"
+              :class="{ on: defaultLineColor === c.name }"
+              :style="{ background: c.hex }"
+              :title="c.label"
+              @click="defaultLineColor = c.name"
+            ></button>
+          </div>
+          <div class="seg">
+            <button v-for="st in LINE_STYLE_OPTS" :key="st.value" :class="{ on: defaultLineStyle === st.value }" @click="defaultLineStyle = st.value">{{ st.title }}</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="op-row">
+        <div class="op-info">
+          <span class="op-name">一键划线</span>
+        </div>
+        <div class="seg">
+          <button :class="{ on: quickMark }" @click="quickMark = true">开</button>
+          <button :class="{ on: !quickMark }" @click="quickMark = false">关</button>
+        </div>
+      </div>
+
       <!-- ③ 词汇宇宙：三个维度各自一套取值 -->
       <div class="dim-head">
         <span class="op-name">词汇宇宙</span>
@@ -453,6 +490,8 @@
       </div>
     </section>
 
+    <DataCareCard />
+
     <section class="card">
       <h3 class="card-title">数据</h3>
       <div class="op-row">
@@ -492,9 +531,15 @@
 
 <script setup lang="ts">
 import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue'
+import DataCareCard from './components/DataCareCard.vue'
 import { clearLabelOverrides } from '@/shared/core/treeLabels'
 import { tidyTopicTree, tidyRoots, topicPlanStats, clearTopicPlans, rootMergeStats, clearRootMerges, topicOfNode } from '@/shared/core/treeTidy'
 import { readJson } from '@/shared/core/safeStorage'
+import { defaultHl, quickMark, defaultLineColor, defaultLineStyle } from '@/shared/core/highlightPref'
+import { MARK_STYLES } from '@/shared/core/markStyle'
+/** 句子划线的线型（荧光是单词用的，不在这里选） */
+const LINE_STYLE_OPTS = MARK_STYLES.filter(x => x.value) as { value: 'line' | 'double' | 'wave'; title: string }[]
+import { ballConsoleOn } from '@/shared/core/ballConsole'
 import { getIndex, topicTree } from '@/shared/core/familyNoteService'
 import { useThemeStore } from '@/shared/stores/themeStore'
 import { useWordStore } from '@/shared/stores/wordStore'
@@ -522,6 +567,7 @@ import {
 import { extractPaletteFromImage, ensureVisibleOnDark } from '@/shared/core/paletteExtract'
 import * as be from '@/shared/core/backendClient'
 import { wordDB } from '@/shared/core/database'
+import { persistEnriched } from '@/shared/core/enrichPersist'
 
 const themeStore = useThemeStore()
 const wordStore = useWordStore()
@@ -557,8 +603,7 @@ const HL_COLORS = [
   { name: 'lilac', hex: '#aaa0ba', label: '紫' },
   { name: 'clay', hex: '#c49480', label: '陶' }
 ]
-const defaultHl = ref(localStorage.getItem('lb-default-hl') || 'sand')
-watch(defaultHl, v => localStorage.setItem('lb-default-hl', v))
+// 默认荧光色、一键划线：和阅读助手共用一份（highlightPref.ts），这里改了阅读助手马上跟着变
 
 /** 自定义色单独存，选了就盖过预设 */
 const customHl = ref(localStorage.getItem('lb-custom-hl') || '#c9b287')
@@ -891,7 +936,7 @@ async function doEnrichBasic() {
   )
   if (!targets.length) {
     tidyMsg.value = lackBasicTried.value
-      ? '剩下的都查过了，词典和接口补不出来。勾上重试才会再跑一遍。'
+      ? '剩下的都查过了，本地释义库里没有。勾上重试才会再跑一遍。'
       : '所有词条的基础信息都是全的，不用补。'
     return
   }
@@ -904,7 +949,7 @@ async function doEnrichBasic() {
     await persist(changed)
     const still = targets.filter(lacksBasic).length
     tidyMsg.value = still
-      ? `补全完成：更新了 ${changed.length} 个词条，其中 ${still} 个查不到，已标记为查过。`
+      ? `补全完成：更新了 ${changed.length} 个词条，其中 ${still} 个本地释义库里没有，已标记为查过。`
       : `补全完成：更新了 ${changed.length} 个词条。`
   } catch (e) {
     tidyMsg.value = `补全出错：${e instanceof Error ? e.message : String(e)}`
@@ -1035,39 +1080,8 @@ async function applyTag(add: boolean) {
   tidyMsg.value = `${add ? '已加上' : '已去掉'}标签「${tag}」，影响 ${changed.length} 个词条。`
 }
 
-async function persist(changed: WordItem[]) {
-  if (!changed.length) return
-  await wordDB.saveWordsBulk(JSON.parse(JSON.stringify(changed)))
-  await be.beBulkSaveWords(changed)
-  try {
-    /**
-     * 回写释义库时要带上全部七项。
-     *
-     * 之前只回写了考纲/话题/词根/词族四项 —— 释义、音标、例句只进了
-     * data/words.json 这个缓存。而 resources/word_explanations/ 才是准，
-     * 下次重扫或重建缓存就把缓存里那份盖回去了，
-     * 表现出来就是「跑完一千七百多，刷新一下数字一点没变」，白跑。
-     *
-     * meanings 要转成释义库的 pos_definitions 结构（pos / definition_zh /
-     * definition_en），字段名对不上就等于没写。
-     */
-    await be.bePatchWordLibrary(changed.map(w => ({
-      word: w.word,
-      exam_tags: w.tags,
-      topics: w.topics,
-      morphemes: w.morphemes,
-      word_family: w.word_family,
-      phonetic: w.phonetic,
-      pos_definitions: (w.meanings || []).map(m => ({
-        pos: m.partOfSpeech || '',
-        definition_zh: m.chinese || '',
-        definition_en: (m as any).english || ''
-      })),
-      example_sentences: w.example_sentences || []
-    })))
-  } catch {
-  }
-}
+/** 补全结果写回：本地库、后端、释义库三处（和 Agent、阅读助手共用，见 enrichPersist.ts） */
+const persist = persistEnriched
 
 const aiScope = ref('all')
 const aiRunning = aiRunState.running
@@ -1667,4 +1681,5 @@ onMounted(async () => {
 }
 .dirty-acts { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
 .dirty-warn { font-size: 12px; color: var(--c-text-2); }
+.ball-console-opt { display: flex; align-items: center; gap: 8px; margin-top: 14px; font-size: 13px; color: var(--c-text-2); cursor: pointer; }
 </style>

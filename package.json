@@ -11,12 +11,7 @@
     "build": "node scripts/check-templates.mjs && vite build",
     "preview": "vite preview",
     "start": "node scripts/server.mjs",
-    "build:exe": "vite build && node scripts/build-exe.mjs",
-    "test:unit": "vitest run",
-    "test:unit:watch": "vitest",
-    "test:e2e:open": "cypress open",
-    "test:e2e:run": "cypress run",
-    "test:integration": "vitest run tests/integration",
+    "build:exe": "node scripts/build-desktop.mjs --prebuild",
     "lint": "eslint . --ext .vue,.ts,.js --cache",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
@@ -31,7 +26,25 @@
     "test:family-regress": "node --experimental-strip-types --no-warnings tests/familyRegress.check.ts",
     "test:audio-pair": "node --experimental-strip-types --no-warnings tests/audioPair.check.ts",
     "test:paste-translation": "node --experimental-strip-types --no-warnings tests/pasteTranslation.check.ts",
-    "size": "node scripts/disk-report.mjs"
+    "size": "node scripts/disk-report.mjs",
+    "test:exam": "node --experimental-strip-types --no-warnings tests/examPaper.check.ts && node --experimental-strip-types --no-warnings tests/examTypes.check.ts && node --experimental-strip-types --no-warnings tests/examBook.check.ts && node --experimental-strip-types --no-warnings tests/xdfPaste.check.ts && node --experimental-strip-types --no-warnings tests/examLibrary.check.ts && node --experimental-strip-types --no-warnings tests/bookPackage.check.ts && node --experimental-strip-types --no-warnings tests/examBlanks.check.ts && node --experimental-strip-types --no-warnings tests/examDup.check.ts",
+    "test:hl": "node --experimental-strip-types --no-warnings tests/bookHighlight.check.ts",
+    "test:plan": "node --experimental-strip-types --no-warnings tests/studyPlan.check.ts",
+    "test:notes": "node --experimental-strip-types --no-warnings tests/wordNotes.check.ts && node --experimental-strip-types --no-warnings tests/notePaste.check.ts",
+    "test": "npm run test:exam && npm run test:hl && npm run test:plan && npm run test:notes && npm run test:family && npm run test:family-regress && npm run test:audio-pair && npm run test:paste-translation && npm run test:outline && npm run test:make && npm run test:writing && npm run test:pair && npm run test:merge && npm run test:fill && npm run test:tidy && npm run test:explain && npm run test:cet && npm run test:sync && npm run test:cetaudio",
+    "build:app": "node scripts/check-templates.mjs && vite build --outDir dist-app",
+    "test:outline": "node --experimental-strip-types --no-warnings tests/outlineBook.check.ts",
+    "test:make": "node --experimental-strip-types --no-warnings tests/sentenceMaking.check.ts",
+    "test:writing": "node --experimental-strip-types --no-warnings tests/writingExam.check.ts",
+    "test:pair": "node --experimental-strip-types --no-warnings tests/sentencePair.check.ts",
+    "test:merge": "node --experimental-strip-types --no-warnings tests/outlineMerge.check.ts",
+    "test:fill": "node --experimental-strip-types --no-warnings tests/fillTranslation.check.ts",
+    "test:tidy": "node --experimental-strip-types --no-warnings tests/importTidy.check.ts",
+    "test:explain": "node --experimental-strip-types --no-warnings tests/examExplain.check.ts",
+    "test:cet": "node --experimental-strip-types --no-warnings tests/cetPaper.check.ts",
+    "test:sync": "node --experimental-strip-types --no-warnings tests/articleSync.check.ts",
+    "test:cetaudio": "node --experimental-strip-types --no-warnings tests/cetAudioSplit.check.ts",
+    "exam:audit": "node --experimental-strip-types --no-warnings scripts/exam-audit.mts"
   },
   "dependencies": {
     "3d-force-graph": "^1.79.0",
@@ -43,57 +56,82 @@
     "three": "^0.182.0",
     "vue": "^3.4.21",
     "vue-router": "^4.2.5",
-    "vue-tsc": "^2.0.29",
     "onnxruntime-web": "^1.19.0"
   },
   "devDependencies": {
     "@types/node": "^20.12.7",
     "@types/three": "^0.169.0",
     "@vitejs/plugin-vue": "^5.0.4",
-    "@vue/test-utils": "^2.4.2",
-    "cypress": "^13.6.4",
     "eslint": "^8.57.0",
     "eslint-plugin-vue": "^9.23.0",
     "idb": "^7.1.1",
-    "jsdom": "^24.0.0",
-    "pkg": "^5.8.1",
     "prettier": "^3.2.5",
     "sass": "^1.75.0",
     "typescript": "^5.4.3",
     "vite": "^5.2.11",
-    "vitest": "^1.5.0",
     "electron": "^31.0.0",
-    "electron-builder": "^24.13.3"
+    "electron-builder": "^24.13.3",
+    "vue-tsc": "^2.0.29"
   },
   "engines": {
-    "node": ">=18.0.0",
-    "pnpm": ">=8.0.0"
-  },
-  "packageManager": "pnpm@8.15.4",
-  "pnpm": {
-    "neverBuiltDependencies": [
-      "@anthropic-ai/sdk",
-      "better-sqlite3",
-      "cypress",
-      "dart-sass",
-      "esbuild"
-    ]
+    "node": ">=18.0.0"
   },
   "build": {
     "appId": "com.languagebridge.app",
     "productName": "LanguageBridge",
+    "copyright": "GPL-3.0-or-later",
     "files": [
       "electron/**",
-      "dist/**",
-      "scripts/**",
-      "shared/**",
-      "package.json"
+      "dist-app/**",
+      "scripts/server.mjs",
+      "scripts/dataApi.mjs",
+      "scripts/dataStore.mjs",
+      "scripts/importVocabverse.mjs",
+      "package.json",
+      "!node_modules/**",
+      "!**/*.map"
+    ],
+    "extraResources": [
+      {
+        "from": "resources",
+        "to": "resources",
+        "filter": [
+          "**/*"
+        ]
+      }
     ],
     "win": {
       "target": [
-        "portable"
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
       ],
-      "artifactName": "LanguageBridge-桌面版.exe"
+      "icon": "public/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
+      "shortcutName": "LanguageBridge",
+      "runAfterFinish": true,
+      "artifactName": "LanguageBridge-安装版-${version}.exe",
+      "installerIcon": "public/icon.ico",
+      "uninstallerIcon": "public/icon.ico",
+      "deleteAppDataOnUninstall": false
+    },
+    "portable": {
+      "artifactName": "LanguageBridge-免安装版-${version}.exe"
     },
     "directories": {
       "output": "dist-desktop"

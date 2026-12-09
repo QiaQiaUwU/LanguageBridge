@@ -69,8 +69,8 @@
           <div class="density-row">
             <span class="panel-label" style="margin:0">扩散层数</span>
             <select v-model.number="expandDepth" class="mini-select">
-              <option :value="1">1 层（直接相关）</option>
-              <option :value="2">2 层（相关词的相关词）</option>
+              <option :value="1">1 层</option>
+              <option :value="2">2 层</option>
             </select>
           </div>
           <button class="ghost-btn small" @click="exitCenter">回到筛选结果</button>
@@ -521,6 +521,17 @@ onMounted(() => {
     dim.value = 'morpheme'
     openRootNote(q)
   }
+})
+/** 从单词小窗口带 ?word=xxx 进来：星图聚焦到这个词、右边打开详情（词库要等加载完） */
+watch(() => [route.query.word, wordStore.words.length] as const, ([q]) => {
+  const w = String(q || '').trim()
+  if (!w || !wordStore.words.length || centerWord.value?.word.toLowerCase() === w.toLowerCase()) return
+  focusOn(w)
+})
+// 进来时词库已经在了（上面的 watch 不会触发）：等 setup 跑完再聚焦
+onMounted(() => {
+  const w = String(route.query.word || '').trim()
+  if (w && wordStore.words.length) focusOn(w)
 })
 
 function openRootNote(form: string) {

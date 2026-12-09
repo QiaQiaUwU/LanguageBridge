@@ -99,6 +99,21 @@ export interface StudySettings {
    */
   groupSize: number
 
+  /** 一个模块几个小组：学完一个模块做一次听写 + 默写检测、放一段课文 */
+  moduleGroups: number
+  /** 模块学完要不要做听写 + 默写检测 */
+  moduleCheck: boolean
+  /** 一块里错的词是不是马上回炉（关掉就全部留到最后） */
+  retryWrong: boolean
+  /** 打完一个词（停住等回车时）自动读第一句例句 */
+  readSentenceAfterTyped: boolean
+  /** 设置的版本号，用来给老用户迁移默认值 */
+  settingsRev: number
+  /** 模块检测里加例句：听写几句例句、再看中文写几句（翻译） */
+  exampleCheck: boolean
+  /** 每个模块听写 / 翻译各几句例句 */
+  exampleCount: number
+
   /** 卡片消消乐：一页放多少对、要不要打乱顺序 */
   matchPairsPerPage: number
   matchShuffle: boolean
@@ -121,7 +136,9 @@ export const DEFAULT_STUDY_SETTINGS: StudySettings = {
   fsrsGoodLimit: 3,
   fsrsHardLimit: 6,
 
-  autoNextWord: true,
+  // 打完停住、按回车 / 空格才走（TypeWords 的「输入完成后按空格键继续」）：
+  // 停下来才有时间看例句、听例句。想要打完就跳的在练习设置里打开
+  autoNextWord: false,
   waitTimeForChangeWord: 300,
   spaceCooldownTime: 300,
   inputWrongClear: false,
@@ -143,7 +160,8 @@ export const DEFAULT_STUDY_SETTINGS: StudySettings = {
   effectSoundVolume: 100,
   ttsVoice: '',
   showEtymologyAndRelWords: false,
-  autoPlayFirstSentence: false,
+  // 到新词时读完单词接着读第一句例句（TypeWords 同名设置）
+  autoPlayFirstSentence: true,
 
   showTranslate: true,
   ignoreSimpleWord: false,
@@ -179,6 +197,13 @@ export const DEFAULT_STUDY_SETTINGS: StudySettings = {
   autoMasterKnown: true,
   flashcardTyping: true,
   groupSize: 7,
+  moduleGroups: 3,
+  moduleCheck: true,
+  retryWrong: true,
+  readSentenceAfterTyped: true,
+  settingsRev: 3,
+  exampleCheck: true,
+  exampleCount: 4,
   matchPairsPerPage: 10,
   matchShuffle: true,
   statusKnownLimit: 0,
@@ -263,6 +288,15 @@ export function getStudySettings(): StudySettings {
     const next: StudySettings = saved ? { ...DEFAULT_STUDY_SETTINGS, ...saved } : { ...DEFAULT_STUDY_SETTINGS }
     next.fontSize = { ...DEFAULT_STUDY_SETTINGS.fontSize, ...(saved?.fontSize || {}) }
     next.shortcutKeyMap = { ...DEFAULT_STUDY_SETTINGS.shortcutKeyMap, ...(saved?.shortcutKeyMap || {}) }
+    /**
+     * 迁移：保存设置时是整份写回的，老用户存下的 autoNextWord 一直是旧默认 true，
+     * 光改默认值对他们不生效。rev 2 起默认打完停住等回车，迁移一次。
+     */
+    const rev = saved ? Number(saved.settingsRev) || 0 : 3
+    if (rev < 2) next.autoNextWord = false
+    // rev 3：新词自动读第一句例句改成默认开（跟 TypeWords 一样）
+    if (rev < 3) next.autoPlayFirstSentence = true
+    next.settingsRev = 3
     cached = next
   } catch {
     cached = { ...DEFAULT_STUDY_SETTINGS }
@@ -271,7 +305,12 @@ export function getStudySettings(): StudySettings {
 }
 
 export function saveStudySettings(patch: Partial<StudySettings>): StudySettings {
-  const next: StudySettings = { ...getStudySettings(), ...patch }
+  /**
+   * 原地改，不换对象。
+   * 学习页、打字卡片在 setup 时就拿到了 getStudySettings() 的引用，
+   * 换成新对象的话它们手里还是旧的 —— 练习中打开设置改了也不生效，得退出重进。
+   */
+  const next: StudySettings = Object.assign(getStudySettings(), patch)
   cached = next
   try { setTtsVoice(next.ttsVoice) } catch { /* 无 speechSynthesis 的环境 */ }
   try {

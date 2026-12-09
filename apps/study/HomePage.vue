@@ -14,8 +14,7 @@
         <div class="universe-foot">
           <span class="universe-name">词汇宇宙</span>
           <span class="universe-sub">
-            {{ studyGroup?.name || studyTag || '全部单词' }} · {{ previewNodes.length }} 词 · {{ previewLinks.length }} 关系
-            <em class="legend-inline">越亮 = 掌握得越好</em>
+            <span title="亮度＝掌握度">{{ studyGroup?.name || studyTag || '全部单词' }} · {{ previewNodes.length }} 词 · {{ previewLinks.length }} 关系</span>
           </span>
         </div>
       </div>
@@ -110,12 +109,12 @@
         <!-- 本机存过的所有教材。存储键算错时教材会落到别的 key 下，
              看着像消失了其实还在 —— 列出来就能认领或清掉。 -->
         <details v-if="otherSyllabuses.length" class="sy-others">
-          <summary>本机还有 {{ otherSyllabuses.length }} 套别的教材</summary>
+          <summary>其它教材 {{ otherSyllabuses.length }}</summary>
           <div v-for="o in otherSyllabuses" :key="o.key" class="sy-other">
             <span class="sy-other-key">{{ o.key }}</span>
             <span class="sy-other-n">{{ o.done }}/{{ o.total }} 段</span>
-            <button class="ghost-btn tiny" @click="adoptSyllabus(o.key)">用到当前词表</button>
-            <button class="ghost-btn tiny" @click="dropSyllabus(o.key)">删掉</button>
+            <button class="ghost-btn tiny" @click="adoptSyllabus(o.key)">应用</button>
+            <button class="ghost-btn tiny" @click="dropSyllabus(o.key)">删除</button>
           </div>
         </details>
 
@@ -139,8 +138,8 @@
           <span class="entry-name">{{ g.name }}</span>
           <span class="entry-num">{{ wordStore.groupSize(g) }}</span>
         </button>
-        <button class="entry-card small dashed" @click="showImport = true">
-          <span class="entry-name">+ 新建 / 导入词表</span>
+        <button class="entry-card small dashed" title="新建 / 导入词表" @click="showImport = true">
+          <span class="entry-name">＋</span>
         </button>
       </div>
       <p v-if="!myWordLists.length" class="sec-hint">
@@ -206,7 +205,7 @@
         </div>
 
         <template v-if="availableTags.length">
-          <p class="picker-group-label">按标签筛（可多选，条件叠加）</p>
+          <p class="picker-group-label">标签筛选</p>
           <div class="picker-list wrap">
             <button
               v-for="t in availableTags"
@@ -603,7 +602,7 @@ function adoptSyllabus(key: string) {
 }
 
 function dropSyllabus(key: string) {
-  if (!confirm(`删掉「${key}」那套教材？写好的课文会一起没。`)) return
+  if (!confirm(`删除「${key}」？`)) return
   clearSyllabus(key)
   progressTick.value++
 }

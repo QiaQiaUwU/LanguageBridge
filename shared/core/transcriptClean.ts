@@ -1,5 +1,6 @@
 import type { ArticleSentence } from '@/shared/types/Article'
 import { askAi, AiError } from './aiClient'
+import { cleanZh } from './importTidy'
 
 const SPEAKER_LINE = /^发言人\s*\d*\s+\d{1,2}:\d{2}(:\d{2})?\s*$/
 const DATE_LINE = /^\d{4}年\d{1,2}月\d{1,2}日\s+\d{1,2}:\d{2}(:\d{2})?\s*$/
@@ -231,7 +232,8 @@ ${numbered}`
     const m = line.match(/^\s*(\d+)[.、)]\s*(.+)$/)
     if (!m) continue
     const idx = Number(m[1]) - 1
-    if (idx >= 0 && idx < out.length) out[idx] = m[2].trim()
+    // 去掉 AI 偶尔留下的引号、「Good.」批注、「英文 -> 中文」
+    if (idx >= 0 && idx < out.length) out[idx] = cleanZh(m[2], lines[idx])
   }
   return out
 }

@@ -32,6 +32,8 @@ export interface SyllabusLesson {
   sentences?: { en: string; zh: string }[]
   /** 已经读过了 */
   read?: boolean
+  /** 读完存进阅读助手之后的文章 id（「配套课文」那本书里的一章） */
+  articleId?: string
 }
 
 /**

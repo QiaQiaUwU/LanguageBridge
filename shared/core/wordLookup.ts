@@ -8,7 +8,7 @@
  * 它用 compromise 做词形还原（动词还原成原形、名词还原成单数），我们没有装
  * 这个库，所以用一组规则替代，覆盖英语里最常见的屈折变化。查不到再退回原词。
  */
-import { reactive } from 'vue'
+import { reactive, shallowRef } from 'vue'
 import type { WordItem } from '@/shared/types/WordItem'
 
 export const wordLookupState = reactive({
@@ -21,7 +21,8 @@ export const wordLookupState = reactive({
   y: 0
 })
 
-const cache = new Map<string, WordItem | null>()
+/** 查到过的词（只存查到的；查不到不存，下次照查） */
+const cache = new Map<string, WordItem>()
 
 /**
  * 最近查过的词。
@@ -58,6 +59,23 @@ let markHook: MarkHook | null = null
 
 export function setCollectMarkHook(fn: MarkHook | null) {
   markHook = fn
+}
+
+/**
+ * 「收藏过没有」由当前页面说了算（阅读页注册：只看这本书里划没划过）。
+ * 2026-12-06 用户：别的文章里收过、或者词库里本来就有的词，在这本书里不算收藏过 ——
+ * 原来星标看的是词库里的 status，一亮就得先取消再收藏才能划上线。
+ * 没注册（别的页面）就照旧看词库。
+ */
+type CollectedResolver = (word: string, surface: string) => boolean
+const collectedResolver = shallowRef<CollectedResolver | null>(null)
+export function setCollectedResolver(fn: CollectedResolver | null) {
+  collectedResolver.value = fn
+}
+/** 有页面自己的口径就用它；没有返回 null，调用方照旧看词库 */
+export function collectedHere(word: string, surface = ''): boolean | null {
+  const fn = collectedResolver.value
+  return fn ? fn(word, surface) : null
 }
 
 export async function runCollectMarkHook(
@@ -155,24 +173,30 @@ export async function openWordLookup(
   // 记一笔，Agent 的「把我刚查的词加进词表」要用
   recordLookup(stripped)
 
-  if (cache.has(stripped)) {
-    const cached = cache.get(stripped) ?? null
+  /**
+   * 查过的先亮出来，但每次都按词库现在的样子再查一遍。
+   * 原来查不到的（null）也缓存、整个会话都不再查：没收录的词点星收藏、「AI 补全」把释义补好以后，
+   * 浮层还是一直显示「未收录」（笔记里已经有完整释义，2026-11-12 用户截图）。
+   * 查到的也可能过时（补全后词条换了新对象）。查词只是在内存的词库里找，不慢。
+   */
+  const cached = cache.get(stripped)
+  if (cached) {
     wordLookupState.data = cached
-    wordLookupState.notFound = !cached
     wordLookupState.loading = false
-    return
+  } else {
+    wordLookupState.loading = true
+    wordLookupState.data = null
   }
-
-  wordLookupState.loading = true
-  wordLookupState.data = null
   try {
     const hit = await find(normalizeWordForLookup(rawWord))
-    cache.set(stripped, hit)
+    if (wordLookupState.queryWord !== stripped) return // 等的时候已经换了别的词
+    if (hit) cache.set(stripped, hit)
+    else cache.delete(stripped)
     wordLookupState.data = hit
     wordLookupState.notFound = !hit
   } catch {
-    wordLookupState.notFound = true
+    if (wordLookupState.queryWord === stripped && !cached) wordLookupState.notFound = true
   } finally {
-    wordLookupState.loading = false
+    if (wordLookupState.queryWord === stripped) wordLookupState.loading = false
   }
 }

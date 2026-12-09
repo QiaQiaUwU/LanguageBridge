@@ -26,7 +26,10 @@ export function tokenize(s: string): string[] {
   return s
     .replace(/[’‘`]/g, "'")
     .replace(/[“”]/g, '"')
-    .split(/\s+|(?<=\w)[—–](?=\w)|(?<=\w)[,;:!?.]+(?=\s|$)|[()"]/)
+    // 原来用 (?<=\w) 后行断言，iOS 16.4 以前的 Safari 解析不了，整页白屏；改成先替换再切
+    .replace(/(\w)[—–](?=\w)/g, '$1 ')
+    .replace(/(\w)[,;:!?.]+(?=\s|$)/g, '$1 ')
+    .split(/\s+|[()"]/)
     .map(t => t.replace(/^[^\w']+|[^\w']+$/g, ''))
     .filter(Boolean)
 }

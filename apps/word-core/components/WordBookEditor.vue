@@ -76,7 +76,7 @@
                 </td>
               </template>
               <template v-else>
-                <td class="wbe-word-cell">{{ w.word }}</td>
+                <td v-word-popup="w.word" class="wbe-word-cell">{{ w.word }}</td>
                 <td>{{ w.meanings[0]?.chinese || '—' }}</td>
                 <td>{{ w.phonetic || '—' }}</td>
                 <td>{{ w.meanings[0]?.partOfSpeech || '—' }}</td>
@@ -89,7 +89,7 @@
               </template>
             </tr>
             <tr v-if="!wordsInView.length">
-              <td colspan="9" class="wbe-empty">这本词书/章节里还没有单词，点右上角"+新增单词"加一个</td>
+              <td colspan="9" class="wbe-empty">暂无</td>
             </tr>
           </tbody>
         </table>

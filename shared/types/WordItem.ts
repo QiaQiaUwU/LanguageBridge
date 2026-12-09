@@ -73,6 +73,11 @@ export interface WordItem {
 
   morphology?: WordMorphology;
   etymology?: string;
+  /**
+   * 构词逻辑：词根词缀怎么拼出现在的意思，一两句中文。
+   * 「in-（向内）+ spect（看）→ 往里看 → 检查」。和 morphemes 一起补（aiEnrich 的词根词缀那一项）。
+   */
+  formation?: string;
   memory_tips?: string;
   common_phrases?: WordPhrase[];
   synonyms?: WordSynonym[];
@@ -119,6 +124,20 @@ export interface WordItem {
    * 跟 memory_tips 分开：那个是 AI 补的记忆法，这个是人写的。
    */
   userNote?: string;
+
+  /** 这个词的笔记流水：AI 讲解、单词详情里手写的，一条一条（见 shared/core/wordNotes.ts） */
+  notesLog?: WordNoteEntry[];
+}
+
+export interface WordNoteEntry {
+  id: string;
+  text: string;
+  /** 从哪来：AI 讲解 / 手写 / … */
+  source: string;
+  at: string;
+  /** 记的时候正在读的那篇（有的话） */
+  articleId?: string;
+  articleTitle?: string;
 }
 
 export interface WordGroup {

@@ -99,6 +99,32 @@ const routes = [
     meta: { title: '逐句听写' }
   },
   {
+    // 造句练习：没有音频的文章（作文、词伙）用 AI 出题练写；界面参考逐句听写，但是单独的页面
+    path: '/practice/article/:id',
+    name: 'SentenceMaking',
+    component: () => import('../../apps/reading-assistant/SentenceMaking.vue'),
+    meta: { title: '造句练习' }
+  },
+  {
+    // 范文限时默写：藏起笔记里的一篇范文，限时写，交卷后 AI 按雅思标准打分
+    path: '/writing/:id/:si',
+    name: 'WritingExam',
+    component: () => import('../../apps/reading-assistant/WritingExam.vue'),
+    meta: { title: '限时写作' }
+  },
+  {
+    path: '/writing/record/:rid',
+    name: 'WritingRecord',
+    component: () => import('../../apps/reading-assistant/WritingExam.vue'),
+    meta: { title: '写作记录' }
+  },
+  {
+    path: '/practice/record/:rid',
+    name: 'MakingRecord',
+    component: () => import('../../apps/reading-assistant/SentenceMaking.vue'),
+    meta: { title: '造句记录' }
+  },
+  {
     path: '/dictation/record/:rid',
     name: 'DictationRecord',
     component: () => import('../../apps/reading-assistant/SentenceDictation.vue'),
