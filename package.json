@@ -91,15 +91,7 @@
       "!node_modules/**",
       "!**/*.map"
     ],
-    "extraResources": [
-      {
-        "from": "resources",
-        "to": "resources",
-        "filter": [
-          "**/*"
-        ]
-      }
-    ],
+    "extraResources": [],
     "win": {
       "target": [
         {
